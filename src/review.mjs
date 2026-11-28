@@ -36,10 +36,12 @@ export async function review({ data, site, prodSite, only, repo, out, event }) {
   if (!base) md += `> No production baseline (Calque API not configured or no scan yet): only the issues found on the preview are listed.\n\n`;
 
   // Pages: routes in this branch's code against the routes production had.
+  let added = [], removed = [];
+  const rows = [];
   if (base) {
     const now = readRoutes(repo).filter((r) => !r.isPrivate).map((r) => r.route);
     const was = new Set(base.routes || []);
-    const added = now.filter((r) => !was.has(r)), removed = [...was].filter((r) => !now.includes(r));
+    added = now.filter((r) => !was.has(r)); removed = [...was].filter((r) => !now.includes(r));
     if (added.length || removed.length) {
       md += `**Pages**`;
       if (added.length) md += ` · ${added.length} added: ${added.map((r) => '`' + r + '`').join(', ')}`;
@@ -47,7 +49,6 @@ export async function review({ data, site, prodSite, only, repo, out, event }) {
       md += '\n\n';
     }
     // Settings that changed on pages both scans know.
-    const rows = [];
     for (const p of scanned) {
       const a = base.pages?.[p], b = data.pages[p];
       if (!a || !b) continue;
@@ -75,8 +76,17 @@ export async function review({ data, site, prodSite, only, repo, out, event }) {
     });
     impacted.sort((a, b) => a.path.localeCompare(b.path));
   }
-  let link = null;
-  if (impacted.length) link = await uploadReview(impacted, { data, site, out, event, base });
+  // Issues: new on the preview, and production issues this branch no longer has on the pages it checked.
+  const known = new Set((base?.issues || []).map((i) => i.fingerprint));
+  const fresh = data.issues.filter((i) => !known.has(i.fingerprint));
+  const mine = new Set(data.issues.map((i) => i.fingerprint));
+  const fixed = (base?.issues || []).filter((i) => !mine.has(i.fingerprint) && (only ? i.pages.length && i.pages.every((p) => scanned.includes(p)) : true));
+  const order = { high: 0, medium: 1, low: 2 };
+  fresh.sort((a, b) => order[a.severity] - order[b.severity]);
+  // Recorded in Calque even when nothing looks different, so the staging view can say so.
+  const slim = (i) => ({ fingerprint: i.fingerprint, kind: i.kind, severity: i.severity, title: i.title, pages: i.pages.slice(0, 20), pageCount: i.pages.length, where: i.token || i.file || (i.hints?.[0] ? `${i.hints[0].file}:${i.hints[0].line}` : i.selector || null), expected: i.expected || null });
+  const summary = { scanned: scanned.length, partial: !!only, prodScannedAt: base?.scannedAt || null, routesAdded: added, routesRemoved: removed, settingsChanged: rows.length, newCount: fresh.length, fixedCount: fixed.length, newIssues: fresh.slice(0, 60).map(slim), fixed: fixed.slice(0, 60).map(slim) };
+  const link = await uploadReview(impacted, { data, site, out, event, base, summary });
   if (impacted.length) {
     const lines = impacted.slice(0, 20).map((x) => {
       const b = x.changes?.blocks || {}; const n = (b.changed?.length || 0) + (b.added?.length || 0) + (b.removed?.length || 0);
@@ -86,13 +96,6 @@ export async function review({ data, site, prodSite, only, repo, out, event }) {
     md += `**${impacted.length === 1 ? '1 page looks' : impacted.length + ' pages look'} different from production**${link ? ` · [See them before and after](${link}#changes)` : ''}\n\n| Page | What changed | Blocks |\n|---|---|---|\n${lines.join('\n')}${impacted.length > 20 ? `\n| and ${impacted.length - 20} more | | |` : ''}\n\n`;
   } else if (base?.pages) md += `**No page looks different from production.**\n\n`;
 
-  // Issues: new on the preview, and production issues this branch no longer has on the pages it checked.
-  const known = new Set((base?.issues || []).map((i) => i.fingerprint));
-  const fresh = data.issues.filter((i) => !known.has(i.fingerprint));
-  const mine = new Set(data.issues.map((i) => i.fingerprint));
-  const fixed = (base?.issues || []).filter((i) => !mine.has(i.fingerprint) && (only ? i.pages.length && i.pages.every((p) => scanned.includes(p)) : true));
-  const order = { high: 0, medium: 1, low: 2 };
-  fresh.sort((a, b) => order[a.severity] - order[b.severity]);
   const line = (i) => {
     const where = i.token || i.file || (i.hints?.[0] ? `${i.hints[0].file}:${i.hints[0].line}` : i.selector ? '`' + i.selector + '`' : '');
     return `- **${SEV[i.severity]}** · ${i.kind} · ${i.title} · ${i.pages.length === 1 ? '`' + i.pages[0] + '`' : i.pages.length + ' pages'}${where ? ` · ${where}` : ''}${i.expected ? `\n  Expected: ${i.expected}` : ''}`;
@@ -129,13 +132,13 @@ async function publish(md, event, out) {
 }
 
 // Uploads the preview snapshots of the impacted pages and records the review; returns the link to it in Calque.
-async function uploadReview(impacted, { data, site, out, event, base }) {
+async function uploadReview(impacted, { data, site, out, event, base, summary }) {
   const api = (process.env.PAGEWISE_API_URL || '').replace(/\/$/, '');
   if (!api || !process.env.PAGEWISE_TOKEN) return null;
   const auth = { authorization: 'Bearer ' + process.env.PAGEWISE_TOKEN };
   try {
     const pr = event.pull_request?.number || '';
-    const meta = { sha: event.deployment?.sha || event.sha || event.pull_request?.head?.sha || process.env.GITHUB_SHA, branch: event.branches?.[0]?.name || event.deployment?.ref || event.pull_request?.head?.ref || '', pr, site };
+    const meta = { sha: event.deployment?.sha || event.sha || event.pull_request?.head?.sha || process.env.GITHUB_SHA, branch: event.branches?.[0]?.name || event.deployment?.ref || event.pull_request?.head?.ref || '', pr, site, summary };
     const res = await fetch(api + '/api/reviews', { method: 'POST', headers: { 'content-type': 'application/json', ...auth }, body: JSON.stringify({ meta, pages: impacted.map((x) => ({ path: x.path, id: data.pages[x.path].id, css: data.pages[x.path].css || [] })) }) });
     if (!res.ok) return null;
     const { reviewId, projectId, uploads, css } = await res.json();
