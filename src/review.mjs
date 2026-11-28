@@ -83,7 +83,10 @@ export async function review({ data, site, prodSite, only, repo, out, event }) {
   const known = new Set((base?.issues || []).map((i) => i.fingerprint));
   const fresh = data.issues.filter((i) => !known.has(i.fingerprint));
   const mine = new Set(data.issues.map((i) => i.fingerprint));
-  const fixed = (base?.issues || []).filter((i) => !mine.has(i.fingerprint) && (only ? i.pages.length && i.pages.every((p) => scanned.includes(p)) : true));
+  // Production-only checks (security headers, robots and sitemap domain, privacy link…) do not run on a preview, so
+  // their absence there says nothing: they are never counted as fixed by a review.
+  const prodOnly = (i) => i.kind === 'Security' || /robots\.txt blocks|another domain|canonical is another page|noindex header|Most of the production site/i.test(i.title);
+  const fixed = (base?.issues || []).filter((i) => !prodOnly(i) && !mine.has(i.fingerprint) && (only ? i.pages.length && i.pages.every((p) => scanned.includes(p)) : true));
   const order = { high: 0, medium: 1, low: 2 };
   fresh.sort((a, b) => order[a.severity] - order[b.severity]);
   // Recorded in Calque even when nothing looks different, so the staging view can say so.
