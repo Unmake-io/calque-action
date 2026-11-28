@@ -419,13 +419,68 @@ const textC = sum('text'), bgC = sum('bg'), sizes = sum('size'), radii = sum('ra
 const fileCache = {};
 let hardcoded = [];
 try {
-  const out = execFileSync('grep', ['-rnoE', '--include=*.css', '-e', '#[0-9a-fA-F]{3,8}\\b|rgba?\\([^)]*\\)', '.'], { cwd: repo, encoding: 'utf8', maxBuffer: 5e7 });
+  const out = execFileSync('grep', ['-rnoE', '--include=*.css', '--include=*.scss', ...SRC_EXCLUDE, '-e', '#[0-9a-fA-F]{3,8}\\b|rgba?\\([^)]*\\)', ...SRC_DIRS], { cwd: repo, encoding: 'utf8', maxBuffer: 5e7 });
   const byFile = new Map();
-  for (const l of out.split('\n')) { const m = l.match(/^\.\/(.+?):(\d+):(.+)$/); if (!m || m[1].includes('node_modules')) continue; const line = execLine(m[1], +m[2]); if (/^\s*--/.test(line)) continue; if (!byFile.has(m[1])) byFile.set(m[1], { n: 0, first: `${m[1]}:${m[2]}`, sample: m[3] }); byFile.get(m[1]).n++; }
+  for (const l of out.split('\n')) { const m = l.match(/^(?:\.\/)?(.+?):(\d+):(.+)$/); if (!m || m[1].includes('node_modules')) continue; const line = execLine(m[1], +m[2]); if (/^\s*--/.test(line)) continue; if (!byFile.has(m[1])) byFile.set(m[1], { n: 0, first: `${m[1]}:${m[2]}`, sample: m[3] }); byFile.get(m[1]).n++; }
   hardcoded = [...byFile.entries()].sort((a, b) => b[1].n - a[1].n);
 } catch {}
 function execLine(file, n) { try { return (fileCache[file] ||= fs.readFileSync(path.join(repo, file), 'utf8').split('\n'))[n - 1] || ''; } catch { return ''; } }
 const name = (rgb) => colourToken.get(rgb) ? `\`${colourToken.get(rgb)}\`` : 'no token';
+
+// ---------- the rest of the design system: palette, type scale, other buttons, links, fields ----------
+const ds = designSystem || (designSystem = { primary: null, variants: [] });
+const pageCount = (key) => { const m = new Map(); for (const p of pages) for (const k of Object.keys(p.design?.[key] || {})) m.set(k, (m.get(k) || 0) + 1); return m; };
+// Palette: every colour the pages show (text and backgrounds), with the token that holds it, or none (hard-coded).
+{
+  const all = new Map();
+  for (const [c, n] of textC) { const r = toRgb(c); if (!r || /,0$/.test(r)) continue; const e = all.get(r) || { text: 0, bg: 0 }; e.text += n; all.set(r, e); }
+  for (const [c, n] of bgC) { const r = toRgb(c); if (!r || /,0$/.test(r)) continue; const e = all.get(r) || { text: 0, bg: 0 }; e.bg += n; all.set(r, e); }
+  const list = [...all].map(([rgb, e]) => ({ hex: hex(rgb), rgb, text: e.text, bg: e.bg, token: colourToken.get(rgb) || null })).sort((a, b) => (b.text + b.bg) - (a.text + a.bg));
+  const total = list.reduce((a, x) => a + x.text + x.bg, 0) || 1;
+  ds.palette = list.slice(0, 24);
+  ds.paletteStats = { colours: list.length, tokenised: Math.round(100 * list.filter((x) => x.token).reduce((a, x) => a + x.text + x.bg, 0) / total) };
+}
+// Type scale: text styles by size, with the roles that use them and a sample.
+{
+  const m = new Map(), pc = pageCount('styles');
+  for (const p of pages) for (const [k, n] of Object.entries(p.design?.styles || {})) {
+    const [role, size, weight, lh, family, ls] = k.split('|');
+    const key = [size, weight, lh, family].join('|');
+    const e = m.get(key) || { size, weight, lineHeight: lh, family, letterSpacing: ls, n: 0, roles: {}, sample: '', pages: 0 };
+    e.n += n; e.roles[role] = (e.roles[role] || 0) + n; if (!e.sample) e.sample = p.design.samples?.[k] || ''; e.pages = Math.max(e.pages, pc.get(k) || 0);
+    m.set(key, e);
+  }
+  const list = [...m.values()].filter((e) => e.n >= 3);
+  // the most used styles, shown largest first
+  const isHead = (e) => Object.keys(e.roles).some((r) => /^h\d$/.test(r) && e.roles[r] >= e.n / 2);
+  const heads = [...new Set(['h1', 'h2', 'h3', 'h4'].flatMap((h) => list.filter((e) => (e.roles[h] || 0) >= e.n / 2).sort((a, b) => b.roles[h] - a.roles[h]).slice(0, 2)))].slice(0, 8), body = list.filter((e) => !isHead(e)).sort((a, b) => b.n - a.n).slice(0, 10);
+  ds.typeScale = [...heads, ...body].sort((a, b) => parseFloat(b.size) - parseFloat(a.size) || b.n - a.n).map((e) => ({ ...e, roles: Object.entries(e.roles).sort((a, b) => b[1] - a[1]).map(([r]) => r).slice(0, 3) }));
+  const distinct = new Set(list.map((e) => e.size));
+  ds.typeStats = { styles: list.length, sizes: distinct.size, half: [...distinct].filter((x) => /\.\d/.test(x)).length };
+}
+// Other buttons: filled buttons in other colours and outlined ones, grouped by look; the most used is each kind's rule.
+{
+  const kinds = { filled: new Map(), outline: new Map() };
+  const primaryRgb = toRgb(ds.primary || '');
+  const borderHex = (b) => { const c = (b || '').match(/rgba?\([^)]*\)/)?.[0]; const r = c && toRgb(c); if (!b || (r && /,0$/.test(r))) return ''; return r ? b.replace(c, hex(r)) : b; };
+  for (const p of pages) if (!p.redirected) for (const b of p.buttons || []) {
+    const bg = toRgb(b.bg) || ''; const clear = !bg || /,0$/.test(bg) || bg === '255,255,255';
+    if (bg === primaryRgb) continue;
+    const kind = clear ? (borderHex(b.border) ? 'outline' : null) : 'filled'; if (!kind) continue;
+    const k = [clear ? '' : hex(bg), b.color ? hex(toRgb(b.color) || '0,0,0') : '', borderHex(b.border), b.radius, b.height, b.size, b.weight].join('|');
+    const e = kinds[kind].get(k) || { bg: clear ? null : hex(bg), color: b.color ? hex(toRgb(b.color) || '0,0,0') : null, border: borderHex(b.border) || null, radius: b.radius, height: b.height, size: b.size, weight: b.weight, pages: new Set(), text: b.text };
+    e.pages.add(p.path); kinds[kind].set(k, e);
+  }
+  const out = (m) => [...m.values()].map((e) => ({ ...e, height: /^[\d.]+px$/.test(e.height || '') ? +parseFloat(e.height).toFixed(1) + 'px' : e.height, pages: e.pages.size })).sort((a, b) => b.pages - a.pages).slice(0, 6);
+  ds.secondary = out(kinds.filled); ds.outline = out(kinds.outline);
+}
+// Inline links and form fields.
+{
+  const agg = (key, fields) => { const m = new Map(), pc = pageCount(key); for (const p of pages) for (const [k, n] of Object.entries(p.design?.[key] || {})) { const e = m.get(k) || { n: 0, pages: 0 }; e.n += n; e.pages = pc.get(k) || 0; m.set(k, e); } return [...m].sort((a, b) => b[1].pages - a[1].pages || b[1].n - a[1].n).slice(0, 6).map(([k, e]) => ({ ...Object.fromEntries(k.split('|').map((v, i) => [fields[i], v])), n: e.n, pages: e.pages })); };
+  ds.links = agg('links', ['color', 'decoration', 'weight']).map((l) => ({ ...l, color: toRgb(l.color) ? hex(toRgb(l.color)) : l.color, token: colourToken.get(toRgb(l.color)) || null }));
+  const px = (v) => /^[\d.]+px$/.test(v || '') ? +parseFloat(v).toFixed(1) + 'px' : v;
+  ds.fields = agg('fields', ['height', 'radius', 'border', 'bg', 'size']).filter((f) => f.height === 'auto' || parseFloat(f.height) >= 20).map((f) => ({ ...f, height: px(f.height), border: f.border === 'none' ? null : toRgb(f.border) ? hex(toRgb(f.border)) : f.border, bg: toRgb(f.bg) ? hex(toRgb(f.bg)) : f.bg }));
+}
 const md = [];
 const host = (() => { try { return new URL(raw.origin).host; } catch { return raw.origin; } })();
 md.push(`# Design rules: ${host}`, '', `Measured by Calque on ${pages.length} pages of ${raw.origin} (${raw.scannedAt.slice(0, 10)}). Read this before changing any page. Every value below is what the site already uses most; when a change needs something new, add a token first.`, '');
@@ -451,6 +506,19 @@ if (designSystem?.variants?.length) {
   designSystem.variants.slice(0, 6).forEach((v, i) => md.push(`| ${i === 0 ? '**Primary (rule)**' : 'Other variant'} | ${v.radius} | ${v.height} | ${v.size} / ${v.weight} | ${v.pages} | ${(v.texts[0] || '').replace(/\|/g, '')} |`));
   md.push('');
 }
+if (ds.typeScale?.length) {
+  md.push('## Type scale', '', 'The most used text styles, largest first. Reuse one of these for new text.', '', '| Size / line height | Weight | Font | Used for | Elements |', '|---|---|---|---|---|');
+  for (const t of ds.typeScale) md.push(`| ${t.size} / ${t.lineHeight} | ${t.weight} | ${t.family} | ${t.roles.join(', ')} | ${t.n} |`);
+  md.push('');
+}
+const btnRow = (b) => `| ${b.bg || 'none'} | ${b.color || ''} | ${b.border || 'none'} | ${b.radius} | ${b.height} | ${b.size} / ${b.weight} | ${b.pages} | ${(b.text || '').replace(/\|/g, '')} |`;
+if (ds.secondary?.length || ds.outline?.length) {
+  md.push('## Secondary and outline buttons', '', 'The first row of each kind is its rule.', '', '| Background | Text | Border | Radius | Height | Text size | Pages | Example |', '|---|---|---|---|---|---|---|---|');
+  for (const b of [...(ds.secondary || []).slice(0, 3), ...(ds.outline || []).slice(0, 3)]) md.push(btnRow(b));
+  md.push('');
+}
+if (ds.links?.length) { const l = ds.links[0]; md.push(`## Links in text`, '', `Inline links: ${l.color}${l.token ? ` (\`${l.token}\`)` : ''}, ${l.decoration === 'none' ? 'no underline' : 'underlined'}, weight ${l.weight}.${ds.links.length > 1 ? ` Other styles seen: ${ds.links.slice(1, 4).map((x) => `${x.color} ${x.decoration} ${x.weight} (${x.pages} page${x.pages === 1 ? '' : 's'})`).join(', ')}.` : ''}`, ''); }
+if (ds.fields?.length) { const f = ds.fields[0]; md.push('## Form fields', '', `Inputs: height ${f.height}, radius ${f.radius}, border ${f.border || 'none'}, background ${f.bg}, text ${f.size}.${ds.fields.length > 1 ? ` ${ds.fields.length - 1} other style(s) seen.` : ''}`, ''); }
 tokTable('radius', 'Radius tokens', 12);
 if (radii.length) md.push(`Radii in use: ${radii.slice(0, 6).map(([r]) => r).join(', ')}.`, '');
 tokTable('spacing', 'Spacing tokens', 16); tokTable('shadow', 'Shadow tokens', 8);

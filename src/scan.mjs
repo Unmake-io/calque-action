@@ -169,7 +169,7 @@ async function worker(list = queue, ctx = browser, cookies = null) {
         const buttons = [...document.querySelectorAll('button, a[class*="btn"], a[class*="button"], [role="button"]')]
           .filter((el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 40 && r.height > 24 && cs.visibility !== 'hidden' && cs.display !== 'none' && (cs.backgroundColor !== 'rgba(0, 0, 0, 0)' || parseFloat(cs.borderTopWidth) > 0); })
           .slice(0, 60)
-          .map((el) => { const cs = getComputedStyle(el); return { sig: [cs.backgroundColor, cs.borderTopLeftRadius, cs.fontSize, cs.fontWeight, cs.height].join(' | '), bg: cs.backgroundColor, radius: cs.borderTopLeftRadius, size: cs.fontSize, weight: cs.fontWeight, height: cs.height, text: (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 40) }; });
+          .map((el) => { const cs = getComputedStyle(el); return { sig: [cs.backgroundColor, cs.borderTopLeftRadius, cs.fontSize, cs.fontWeight, cs.height].join(' | '), bg: cs.backgroundColor, radius: cs.borderTopLeftRadius, size: cs.fontSize, weight: cs.fontWeight, height: cs.height, color: cs.color, border: parseFloat(cs.borderTopWidth) > 0 ? `${cs.borderTopWidth} ${cs.borderTopColor}` : '', text: (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 40) }; });
         const fonts = {};
         document.querySelectorAll('h1,h2,h3,p,a,button,li,span').forEach((el) => { const f = getComputedStyle(el).fontFamily.split(',')[0].replace(/["']/g, '').trim(); fonts[f] = (fonts[f] || 0) + 1; });
         const header = document.querySelector('header');
@@ -209,7 +209,32 @@ async function worker(list = queue, ctx = browser, cookies = null) {
               if (cs.backgroundColor !== 'rgba(0, 0, 0, 0)') inc(bg, cs.backgroundColor);
               if (parseFloat(cs.borderTopLeftRadius) > 0 && r.width > 16) inc(radius, cs.borderTopLeftRadius);
             }
-            return { text, bg, size, radius };
+            // Text styles (the type scale): tag, size, weight, line height and family of elements holding text.
+            const styles = {}, samples = {};
+            for (const el of document.body.querySelectorAll('h1, h2, h3, h4, h5, h6, p, li, a, button, label, small, span, blockquote, figcaption, td, th')) {
+              if (![...el.childNodes].some((c) => c.nodeType === 3 && c.textContent.trim().length > 2)) continue;
+              const r = el.getBoundingClientRect(); if (!r.width || !r.height) continue;
+              const cs = getComputedStyle(el);
+              const role = /^H\d$/.test(el.tagName) ? el.tagName.toLowerCase() : ['BUTTON', 'A', 'LABEL', 'SMALL', 'TH', 'TD'].includes(el.tagName) ? el.tagName.toLowerCase() : 'text';
+              const k = [role, cs.fontSize, cs.fontWeight, cs.lineHeight, cs.fontFamily.split(',')[0].replace(/["']/g, '').trim(), cs.letterSpacing].join('|');
+              styles[k] = (styles[k] || 0) + 1;
+              if (!samples[k]) samples[k] = (el.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 48);
+            }
+            // Inline links inside running text, and form fields: their variants are compared across pages.
+            const links = {};
+            for (const a of document.body.querySelectorAll('p a, li a, td a, blockquote a, figcaption a')) {
+              const r = a.getBoundingClientRect(); if (!r.width || !(a.innerText || '').trim()) continue;
+              const cs = getComputedStyle(a);
+              if (cs.display !== 'inline' || cs.backgroundColor !== 'rgba(0, 0, 0, 0)') continue;
+              const k = [cs.color, cs.textDecorationLine === 'none' ? 'none' : 'underline', cs.fontWeight].join('|'); links[k] = (links[k] || 0) + 1;
+            }
+            const fields = {};
+            for (const f of document.body.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]):not([type=range]):not([type=file]), textarea, select')) {
+              const r = f.getBoundingClientRect(); if (r.width < 40 || r.height < 20) continue; // skip hidden helpers (honeypots, 1px inputs)
+              const cs = getComputedStyle(f);
+              const k = [f.tagName === 'TEXTAREA' ? 'auto' : cs.height, cs.borderTopLeftRadius, parseFloat(cs.borderTopWidth) > 0 ? cs.borderTopColor : 'none', cs.backgroundColor, cs.fontSize].join('|'); fields[k] = (fields[k] || 0) + 1;
+            }
+            return { text, bg, size, radius, styles, samples, links, fields };
           })(),
         };
       }, origin);
