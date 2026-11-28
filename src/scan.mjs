@@ -91,7 +91,7 @@ if (!routes.length) {
       }
     } catch {}
   }
-  routes = inferRoutes([...new Set(paths)].slice(0, 5000));
+  routes = inferRoutes([...new Set(paths)]);
   pub = routes.filter((r) => !r.isPrivate);
   console.log(`Routes inferred from the site's URLs (${routes.length}): no Next.js, Astro, SvelteKit or Nuxt pages found in the code.`);
 }
@@ -239,7 +239,41 @@ async function worker(list = queue, ctx = browser, cookies = null) {
           const k = sel(el); fake[k] = (fake[k] || 0) + 1;
         }
         const ld = [...document.querySelectorAll('script[type="application/ld+json"]')].map((s) => { try { const j = JSON.parse(s.textContent); const items = Array.isArray(j) ? j : j['@graph'] || [j]; return { ok: true, types: items.map((x) => x['@type']).flat().filter(Boolean) }; } catch { return { ok: false, types: [] }; } });
+        // Facts a reader compares from page to page: plan prices (with the plan's name, read from the card around the
+        // price) and free trial lengths. Only what is visible counts, so the hidden side of a monthly / yearly toggle
+        // and struck-through old prices are left out.
+        const facts = (() => {
+          const visible = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.opacity !== '0'; };
+          const PRICE = /(?:([$€£])\s?(\d{1,5}(?:[.,]\d{1,2})?)|(\d{1,5}(?:[.,]\d{1,2})?)\s?(€|£|\$|EUR|USD|GBP)(?![A-Za-z]))/i;
+          const prices = [];
+          const els = [...document.body.querySelectorAll('*')].filter((el) => !['SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG', 'svg'].includes(el.tagName));
+          const own = els.filter((el) => { const t = el.innerText || ''; return t.length <= 40 && PRICE.test(t); });
+          const deepest = own.filter((el) => !own.some((o) => o !== el && el.contains(o)));
+          for (const el of deepest.slice(0, 80)) {
+            if (!visible(el) || el.closest('del, s, strike, [aria-hidden="true"], [hidden]')) continue;
+            const m = (el.innerText || '').match(PRICE); if (!m) continue;
+            const cur = { '$': 'USD', '€': 'EUR', '£': 'GBP' }[m[1] || m[4]] || (m[1] || m[4] || '').toUpperCase();
+            const amount = Number((m[2] || m[3]).replace(',', '.'));
+            // the card: the largest ancestor up to 6 levels that still reads like one offer (under 700 characters)
+            let card = el, up = el.parentElement;
+            for (let i = 0; i < 6 && up && up !== document.body && (up.innerText || '').length < 700; i++) { card = up; up = up.parentElement; }
+            const ctx = (card.innerText || '').replace(/\s+/g, ' ');
+            const firstLine = (t) => (t || '').split('\n').map((x) => x.trim()).find(Boolean) || '';
+            // in a comparison table the plan is the header cell holding the price, not the card around the table
+            const cell = el.closest('th, td, [role="columnheader"], [role="cell"]');
+            const head = (cell && firstLine((cell.innerText || '').replace(PRICE, '')).replace(/\/\s*\w+|[\d$€£.,]/g, '').trim().slice(0, 30))
+              || [...card.querySelectorAll('h1, h2, h3, h4, h5, [class*="title" i], [class*="name" i], strong, b')].map((h) => firstLine(h.innerText))
+                .find((t) => t && t.length <= 30 && !/\d/.test(t) && !PRICE.test(t));
+            const near = (el.parentElement?.innerText || '') + ' ' + (el.nextElementSibling?.innerText || '');
+            const period = /\b(year|yr|annual|annually|an|année|annuel)\b/i.test(near) ? 'year' : /\b(month|mo|mois|mensuel)\b/i.test(near) ? 'month' : /billed (annually|yearly)|facturé annuellement/i.test(ctx) ? 'year' : '';
+            prices.push({ plan: head || '', amount, cur, period, sel: sel(el) });
+          }
+          const text = document.body.innerText || '';
+          const trials = [...text.matchAll(/(\d{1,3})[- ]day(?:s)?(?: free)? trial|essai(?: gratuit)? de (\d{1,3}) jours|(\d{1,3}) jours d['’]essai/gi)].map((m) => Number(m[1] || m[2] || m[3]));
+          return { prices, trials: [...new Set(trials)] };
+        })();
         return {
+          facts,
           perf: { insecure, scripts, ttfb: Math.round(nav.responseStart || 0), dcl: Math.round(nav.domContentLoadedEventEnd || 0), lcp: Math.round(lcp), lcpEl, cls: +cls.toFixed(3), shifts, requests: res.length + 1, bytes: { html: nav.transferSize || nav.encodedBodySize || 0, ...by }, images, blocking, thirdParty },
           agents: { fakeButtons: fake, jsonld: ld, renderedText: (document.body.innerText || '').replace(/\s+/g, ' ').trim().length },
         };

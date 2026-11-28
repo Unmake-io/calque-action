@@ -319,11 +319,33 @@ const live = pages.filter((p) => !p.redirected && p.perf);
 const kb = (n) => Math.round(n / 1024);
 const imgs = new Map();
 for (const p of live) for (const im of p.perf.images || []) { const k = im.src.split('?')[0]; if (!imgs.has(k)) imgs.set(k, { ...im, pages: new Set() }); imgs.get(k).pages.add(p.path); }
+// Images with the same problem from the same component (same selector, same folder of the same host) are one fix:
+// three or more become one issue; the others stay one per image.
+const imgFindings = { heavy: [], oversized: [], dims: [] };
 for (const [src, im] of imgs) {
-  const name = src.split('/').pop().slice(0, 60);
-  if (im.bytes > 250 * 1024) add({ kind: 'Performance', severity: im.bytes > 800 * 1024 ? 'high' : 'medium', title: `Heavy image: ${name} (${kb(im.bytes)} KB)`, detail: `Loaded on ${pl(im.pages.size, 'page')}, shown ${im.shown}px wide.`, pages: [...im.pages], selector: im.sel, hints: fileHint(src), expected: 'Under 200 KB: compressed, WebP or AVIF, sized to how it is shown', rule: 'heavy-image', src });
-  if (im.natural > 800 && im.natural > im.shown * 2.5) add({ kind: 'Performance', severity: 'low', title: `Oversized image: ${name}`, detail: `${im.natural}px wide for ${im.shown}px on screen.`, pages: [...im.pages], selector: im.sel, hints: fileHint(src), expected: `About ${im.shown * 2}px wide (srcset / sizes, or next/image with sizes)`, rule: 'oversized-image', src });
-  if (im.noDims && !im.lazy) add({ kind: 'Performance', severity: 'low', title: `Image without width and height: ${name}`, detail: 'The page shifts when it loads, which also disturbs agents clicking on the page.', pages: [...im.pages], selector: im.sel, hints: fileHint(src), expected: 'width and height attributes, or a CSS aspect-ratio', rule: 'image-dimensions', src });
+  if (im.bytes > 250 * 1024) imgFindings.heavy.push([src, im]);
+  if (im.natural > 800 && im.natural > im.shown * 2.5) imgFindings.oversized.push([src, im]);
+  if (im.noDims && !im.lazy) imgFindings.dims.push([src, im]);
+}
+const imgGroups = (list) => {
+  const g = new Map();
+  for (const [src, im] of list) { let k; try { const u = new URL(src); k = (im.sel || '') + '|' + u.host + u.pathname.replace(/[^/]+$/, ''); } catch { k = (im.sel || '') + '|' + src; } if (!g.has(k)) g.set(k, []); g.get(k).push([src, im]); }
+  return [...g.values()];
+};
+const folder = (src) => { try { const u = new URL(src); const d = u.pathname.replace(/[^/]+$/, ''); return (u.host === prodHost ? '' : u.host) + (d.length > 40 ? d.slice(0, 18) + '…' + d.slice(-18) : d); } catch { return 'one folder'; } };
+const span = (xs) => { const a = Math.min(...xs), b = Math.max(...xs); return a === b ? `${a}` : `${a}–${b}`; };
+const allPages = (grp) => [...new Set(grp.flatMap(([, im]) => [...im.pages]))];
+for (const grp of imgGroups(imgFindings.heavy)) {
+  if (grp.length >= 3) { const big = Math.max(...grp.map(([, im]) => im.bytes)); add({ kind: 'Performance', severity: big > 800 * 1024 ? 'high' : 'medium', title: `${grp.length} heavy images from ${folder(grp[0][0])} (${span(grp.map(([, im]) => kb(im.bytes)))} KB)`, detail: `${grp.slice(0, 3).map(([src]) => src.split('/').pop().slice(0, 40)).join(', ')}… on ${pl(allPages(grp).length, 'page')}.`, pages: allPages(grp), selector: grp[0][1].sel, hints: fileHint(grp[0][0]), expected: 'Under 200 KB each: compressed, WebP or AVIF, sized to how they are shown', rule: 'heavy-image', src: grp[0][0] }); continue; }
+  for (const [src, im] of grp) add({ kind: 'Performance', severity: im.bytes > 800 * 1024 ? 'high' : 'medium', title: `Heavy image: ${src.split('/').pop().slice(0, 60)} (${kb(im.bytes)} KB)`, detail: `Loaded on ${pl(im.pages.size, 'page')}, shown ${im.shown}px wide.`, pages: [...im.pages], selector: im.sel, hints: fileHint(src), expected: 'Under 200 KB: compressed, WebP or AVIF, sized to how it is shown', rule: 'heavy-image', src });
+}
+for (const grp of imgGroups(imgFindings.oversized)) {
+  if (grp.length >= 3) { const shown = Math.max(...grp.map(([, im]) => im.shown)); add({ kind: 'Performance', severity: 'low', title: `${grp.length} oversized images from ${folder(grp[0][0])}`, detail: `${span(grp.map(([, im]) => im.natural))}px wide for ${span(grp.map(([, im]) => im.shown))}px on screen, on ${pl(allPages(grp).length, 'page')}. One image size or loader setting serves them all.`, pages: allPages(grp), selector: grp[0][1].sel, hints: fileHint(grp[0][0]), expected: `About ${shown * 2}px wide (srcset / sizes, or the image loader's width)`, rule: 'oversized-image', src: grp[0][0] }); continue; }
+  for (const [src, im] of grp) add({ kind: 'Performance', severity: 'low', title: `Oversized image: ${src.split('/').pop().slice(0, 60)}`, detail: `${im.natural}px wide for ${im.shown}px on screen.`, pages: [...im.pages], selector: im.sel, hints: fileHint(src), expected: `About ${im.shown * 2}px wide (srcset / sizes, or next/image with sizes)`, rule: 'oversized-image', src });
+}
+for (const grp of imgGroups(imgFindings.dims)) {
+  if (grp.length >= 3) { add({ kind: 'Performance', severity: 'low', title: `${grp.length} images without width and height, from ${folder(grp[0][0])}`, detail: `On ${pl(allPages(grp).length, 'page')}. The page shifts when they load, which also disturbs agents clicking on the page.`, pages: allPages(grp), selector: grp[0][1].sel, hints: fileHint(grp[0][0]), expected: 'width and height attributes, or a CSS aspect-ratio, where these images are rendered', rule: 'image-dimensions', src: grp[0][0] }); continue; }
+  for (const [src, im] of grp) add({ kind: 'Performance', severity: 'low', title: `Image without width and height: ${src.split('/').pop().slice(0, 60)}`, detail: 'The page shifts when it loads, which also disturbs agents clicking on the page.', pages: [...im.pages], selector: im.sel, hints: fileHint(src), expected: 'width and height attributes, or a CSS aspect-ratio', rule: 'image-dimensions', src });
 }
 const blockers = new Map();
 for (const p of live) for (const b of p.perf.blocking || []) { if (!blockers.has(b)) blockers.set(b, new Set()); blockers.get(b).add(p.path); }
@@ -435,6 +457,47 @@ fs.writeFileSync(path.join(outDir, 'DESIGN.md'), designRules);
 const navCount = {};
 for (const p of pages) if (!p.redirected) { const k = (p.navLinks || []).length; navCount[k] = (navCount[k] || 0) + 1; }
 
+
+// ---------- Content: facts that should read the same on every page ----------
+// Plan prices: the reference is the pricing page (/pricing, /plans, /tarifs…), so a plan is only one of the site's own
+// plans, never a competitor's quoted on a comparison page. A page showing the same plan, currency and period at another
+// price disagrees with it. A page that already shows two prices for one plan (a discount, seats) is left out.
+if (!raw.partial) {
+  const notComment = (h) => !/^\s*(\/\/|\/?\*|#|<!--)/.test(h.code);
+  const PRICING = /^\/((\w{2})\/)?(pricing|plans|prices|tarifs|prix|preise|precios)$/;
+  const planKey = (s) => String(s || '').toLowerCase().replace(/\b(plan|forfait|offre)\b/g, '').replace(/[^\p{L}\p{N} ]/gu, '').trim();
+  const fmt = (f) => `${{ USD: '$', EUR: '€', GBP: '£' }[f.cur] ?? f.cur + ' '}${f.amount}${f.period ? '/' + (f.period === 'year' ? 'year' : 'month') : ''}`;
+  const live = pages.filter((p) => !p.redirected && !p.signedIn && p.facts);
+  const refPages = live.filter((p) => PRICING.test(p.path));
+  const ref = new Map(); // plan|cur|period -> Set(amount)
+  for (const p of refPages) for (const f of p.facts.prices) { const k = planKey(f.plan); if (!k || k.split(' ').length > 3) continue; const key = `${k}|${f.cur}|${f.period}`; if (!ref.has(key)) ref.set(key, new Set()); ref.get(key).add(f.amount); }
+  const off = new Map(); // key -> { want, seen: Map(amount -> [pages]) }
+  for (const p of live) {
+    if (PRICING.test(p.path)) continue;
+    const mine = new Map();
+    for (const f of p.facts.prices) { const key = `${planKey(f.plan)}|${f.cur}|${f.period}`; if (!ref.has(key)) continue; if (!mine.has(key)) mine.set(key, { f, amounts: new Set() }); mine.get(key).amounts.add(f.amount); }
+    for (const [key, { f, amounts }] of mine) {
+      if (amounts.size > 1) continue;
+      const a = [...amounts][0];
+      if (ref.get(key).has(a)) continue;
+      if (!off.has(key)) off.set(key, { f, want: [...ref.get(key)], seen: new Map() });
+      const o = off.get(key); if (!o.seen.has(a)) o.seen.set(a, []); o.seen.get(a).push(p.path);
+    }
+  }
+  for (const [, o] of off) {
+    const plan = o.f.plan.split('\n')[0].trim();
+    const wrong = [...o.seen].map(([a, ps]) => `${fmt({ ...o.f, amount: a })} on ${ps.slice(0, 4).join(', ')}${ps.length > 4 ? ` +${ps.length - 4}` : ''}`).join(' · ');
+    const all = [...o.seen.values()].flat();
+    add({ kind: 'Content', severity: 'high', title: `Plan ${plan} has another price than on the pricing page`, detail: `Pricing page: ${o.want.map((a) => fmt({ ...o.f, amount: a })).join(' or ')}. Elsewhere: ${wrong}. Visitors see two prices for the same plan.`, pages: [...new Set([...all, ...refPages.map((p) => p.path)])], hints: grep(`[$€£]\\s?${[...o.seen.keys()][0]}\\b|\\b${[...o.seen.keys()][0]}\\s?[€£]`).filter(notComment).slice(0, 3), expected: `${fmt({ ...o.f, amount: o.want[0] })} everywhere, read from one place (the plans data) on every page`, rule: 'price-mismatch' });
+  }
+  // Free trial length: one number for the whole site.
+  const trials = new Map();
+  for (const p of live) for (const d of p.facts.trials || []) { if (!trials.has(d)) trials.set(d, []); trials.get(d).push(p.path); }
+  if (trials.size > 1) {
+    const list = [...trials].sort((a, b) => b[1].length - a[1].length);
+    add({ kind: 'Content', severity: 'medium', title: `Free trial length differs across pages: ${list.map(([d]) => d).join(' and ')} days`, detail: list.map(([d, ps]) => `${d} days on ${pl(ps.length, 'page')} (${ps.slice(0, 3).join(', ')})`).join(' · ') + '.', pages: [...new Set(list.flatMap(([, ps]) => ps))], hints: grep(`${list[1][0]}[- ]day|${list[1][0]} jours`).filter(notComment).slice(0, 3), expected: `${list[0][0]} days everywhere, or the one that is true`, rule: 'trial-mismatch' });
+  }
+}
 
 for (const i of issues) i.fingerprint = fingerprint(i);
 
