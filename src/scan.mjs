@@ -161,6 +161,7 @@ async function worker(list = queue, ctx = browser, cookies = null) {
       const t0 = Date.now(), t = {};
       // Wait for the page to load, then give the network a short, capped chance to settle: sites that keep
       // polling (analytics, chat widgets) would otherwise hold every page for the whole timeout.
+      if (q.view) await page.goto('about:blank').catch(() => {}); // a # alone would not reload the page
       const resp = await page.goto(origin + q.path, { waitUntil: 'load', timeout: 30000 });
       await page.waitForNetworkIdle({ idleTime: 300, timeout: 1500 }).catch(() => {});
       // The host's traffic protection answered instead of the site (Vercel Security Checkpoint, Cloudflare challenge):
@@ -421,7 +422,7 @@ async function worker(list = queue, ctx = browser, cookies = null) {
       try { for (const c of (await cdp.send('Network.getAllCookies')).cookies) { const k = c.name + '@' + c.domain; if (seenCookies.has(k)) continue; seenCookies.add(k); cookies.push({ name: c.name, domain: c.domain, secure: c.secure, httpOnly: c.httpOnly, sameSite: c.sameSite || null, session: c.session, days: c.expires > 0 ? Math.round((c.expires * 1000 - Date.now()) / 864e5) : 0 }); } } catch {}
       const sec = Object.fromEntries(['strict-transport-security', 'content-security-policy', 'content-security-policy-report-only', 'x-frame-options', 'x-content-type-options', 'referrer-policy', 'permissions-policy', 'access-control-allow-origin', 'access-control-allow-credentials', 'server', 'x-powered-by'].map((h) => [h, hdr[h] || null]));
       const hops = resp ? resp.request().redirectChain().map((r) => r.url()) : [];
-      const result = { ...q, id, fp, blocks: blocks.length, status: resp?.status() ?? 0, finalPath, redirected: finalPath !== q.path, xRobots: hdr['x-robots-tag'] || null, hops, headers: sec, cookies, ...data, ...extra, axe, editCheck, timing: t, capturedHeight: Math.min(fullH, MAX_CAPTURE_HEIGHT), snapshot: true, image: snap.needsImage };
+      const result = { ...q, id, fp, blocks: blocks.length, status: resp?.status() ?? 0, finalPath, redirected: finalPath !== q.path.split('#')[0], xRobots: hdr['x-robots-tag'] || null, hops, headers: sec, cookies, ...data, ...extra, axe, editCheck, timing: t, capturedHeight: Math.min(fullH, MAX_CAPTURE_HEIGHT), snapshot: true, image: snap.needsImage };
       // Block file: the hashes for change detection, plus this page's result so an unchanged page can reuse it.
       const { rawHtml: _omit, ...keep } = result;
       fs.mkdirSync(path.join(outDir, 'blocks'), { recursive: true });
@@ -439,6 +440,23 @@ await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
 
 // Signed-in pages (optional): with a test account the user gave, on a preview or staging only. Sign in once, follow the
 // links between private routes to find real pages (one or two per route), then scan them like the others.
+function hashNavFiles() {
+  const root = path.join(repo, appRoot || ''), out = []; let n = 0;
+  // a listener on hashchange is what switches screens; reading location.hash alone is often a scroll to an anchor
+  const RX = /addEventListener\(\s*['"]hashchange|\bonhashchange\b|useLocation\(\)\.hash|createHashRouter|<HashRouter\b/;
+  const walk = (d) => {
+    if (out.length >= 5 || n > 5000) return;
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      if (e.name.startsWith('.') || ['node_modules', 'public', 'dist', 'build', 'out', 'coverage', 'test', 'tests', '__tests__'].includes(e.name)) continue;
+      const f = path.join(d, e.name);
+      if (e.isDirectory()) walk(f);
+      else if (/\.(tsx?|jsx?|vue|svelte)$/.test(e.name) && !/\.(test|spec)\./.test(e.name)) { n++; try { if (RX.test(fs.readFileSync(f, 'utf8'))) out.push(path.relative(repo, f)); } catch {} }
+      if (out.length >= 5) return;
+    }
+  };
+  walk(root);
+  return out;
+}
 const LOGIN_URL = process.env.PAGEWISE_LOGIN_URL, EMAIL = process.env.PAGEWISE_TEST_EMAIL, PASSWORD = process.env.PAGEWISE_TEST_PASSWORD;
 const signedIn = { tried: false };
 // An incremental scan signs in only when the commit touched product pages, and then scans only those.
@@ -447,6 +465,9 @@ const onProduction = !REVIEW || new URL(origin).host === prodHost0;
 if (LOGIN_URL && EMAIL && PASSWORD && onProduction) console.log('Calque: product pages are scanned on previews and staging only, never on production.');
 if (LOGIN_URL && EMAIL && PASSWORD && !onProduction && (!ONLY || process.env.CALQUE_SIGNIN_FIRST || routes.some((r) => r.isPrivate && ONLY.has(r.route)))) {
   signedIn.tried = true;
+  // Screens switched by the address's # (no route of their own): the scanner sees them as one page. Files that read
+  // location.hash to pick what to show are listed, so the viewer can ask the user's agent to name those screens.
+  try { signedIn.hashNav = hashNavFiles(); } catch {}
   {
     const ctx = await browser.createBrowserContext();
     const page = await openPage(ctx);
@@ -490,6 +511,18 @@ if (LOGIN_URL && EMAIL && PASSWORD && !onProduction && (!ONLY || process.env.CAL
           }
         } catch {}
       }
+      // App screens that share one address (#vendors…), listed in Calque by the user's agent or in the viewer: each opens
+      // on a real page of its route found above (the [id] filled in), so it gets its own capture and checks.
+      const VIEWS = (process.env.CALQUE_APP_VIEWS || '').split(',').map((x) => x.trim()).filter((x) => /^\/\S*#\S+$/.test(x));
+      let views = 0, viewsMissing = 0;
+      for (const v of VIEWS) {
+        const i = v.indexOf('#'), tpl = v.slice(0, i).replace(/\/$/, '') || '/', hash = v.slice(i);
+        const base = found.find((f) => !f.view && (f.route === tpl || f.path === tpl));
+        if (!base || found.length >= 80) { viewsMissing++; continue; }
+        if (found.some((f) => f.path === base.path + hash)) continue;
+        found.push({ route: base.route, view: hash, path: base.path + hash, signedIn: true, inSitemap: false }); views++;
+      }
+      if (VIEWS.length) { signedIn.views = views; signedIn.viewsMissing = viewsMissing; console.log(`Calque: ${views} app screen(s) to open${viewsMissing ? `, ${viewsMissing} whose route the test account did not reach` : ''}.`); }
       const cookies = await page.cookies();
       await page.close();
       const list = found; list.next = 0;

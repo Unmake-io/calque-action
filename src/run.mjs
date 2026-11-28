@@ -150,6 +150,8 @@ let signinPending = false;
 if (kind === 'review' && process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TOKEN) {
   const r = await fetch(process.env.PAGEWISE_API_URL.replace(/\/$/, '') + '/api/signin-status', { headers: { authorization: 'Bearer ' + process.env.PAGEWISE_TOKEN } }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
   signinPending = !!r?.pending;
+  // App screens that share one address (#vendors…), listed in Calque: the scanner opens each one signed in.
+  if (Array.isArray(r?.appViews) && r.appViews.length) { process.env.CALQUE_APP_VIEWS = r.appViews.join(','); console.log(`Calque: ${r.appViews.length} app screen(s) listed in Calque.`); }
   if (signinPending) { process.env.CALQUE_SIGNIN_FIRST = '1'; console.log('Calque: test account not tried yet, signing in on this review.'); }
 }
 // mode "product" (Scan now in Calque, after saving a test account): only the pages behind the sign-in, on a preview.
@@ -216,7 +218,7 @@ if (kind === 'review') {
   // How the test account went, for the viewer ("36 product pages scanned", or why not).
   try {
     const si = JSON.parse(fs.readFileSync(path.join(out, 'raw.json'), 'utf8')).site?.signedIn;
-    if (si?.tried && process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TOKEN) await fetch(process.env.PAGEWISE_API_URL.replace(/\/$/, '') + '/api/signin-status', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + process.env.PAGEWISE_TOKEN }, body: JSON.stringify({ ok: !si.error, pages: si.pages || 0, error: si.error || null, branch: process.env.CALQUE_BRANCH || null }) });
+    if (si?.tried && process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TOKEN) await fetch(process.env.PAGEWISE_API_URL.replace(/\/$/, '') + '/api/signin-status', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + process.env.PAGEWISE_TOKEN }, body: JSON.stringify({ ok: !si.error, pages: si.pages || 0, error: si.error || null, branch: process.env.CALQUE_BRANCH || null, views: si.views || 0, viewsMissing: si.viewsMissing || 0, hashNav: si.hashNav || [] }) });
   } catch {}
   const { review } = await import('./review.mjs');
   await review({ data, site, prodSite, only, repo, out, event });
