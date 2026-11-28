@@ -26,7 +26,9 @@ const MAX_CAPTURE_HEIGHT = 16000; // px: longer pages are captured down to this 
 const ONLY = process.env.PAGEWISE_ONLY ? new Set(process.env.PAGEWISE_ONLY.split(',').filter(Boolean)) : null;
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Safari/537.36 CalqueBot/0.1 (+https://github.com/Unmake-io/calque)';
 const HEADERS = process.env.VERCEL_BYPASS_SECRET ? { 'x-vercel-protection-bypass': process.env.VERCEL_BYPASS_SECRET, 'x-vercel-set-bypass-cookie': 'true' } : {};
-const fetchOpts = { headers: { 'user-agent': UA, ...HEADERS } };
+// Plain requests (HTML fingerprints, stylesheets) send the bypass only: asking Vercel to set its bypass cookie answers
+// with a redirect that a cookie-less fetch follows in a loop, and the request fails (snapshots then lost their CSS).
+const fetchOpts = { headers: { 'user-agent': UA, ...(process.env.VERCEL_BYPASS_SECRET ? { 'x-vercel-protection-bypass': process.env.VERCEL_BYPASS_SECRET } : {}) } };
 const { createHash: sha } = await import('node:crypto');
 // The page as served, reduced to what decides how it renders: build ids, Vercel's ?dpl= and nonces change on every
 // deploy without changing the page. Script and stylesheet names stay in: Next.js renames them when their code changes.
@@ -442,7 +444,7 @@ const signedIn = { tried: false };
 const prodHost0 = (() => { try { return new URL(process.env.PAGEWISE_PRODUCTION_URL || '').host; } catch { return ''; } })();
 const onProduction = !REVIEW || new URL(origin).host === prodHost0;
 if (LOGIN_URL && EMAIL && PASSWORD && onProduction) console.log('Calque: product pages are scanned on previews and staging only, never on production.');
-if (LOGIN_URL && EMAIL && PASSWORD && !onProduction && (!ONLY || routes.some((r) => r.isPrivate && ONLY.has(r.route)))) {
+if (LOGIN_URL && EMAIL && PASSWORD && !onProduction && (!ONLY || process.env.CALQUE_SIGNIN_FIRST || routes.some((r) => r.isPrivate && ONLY.has(r.route)))) {
   signedIn.tried = true;
   {
     const ctx = await browser.createBrowserContext();
@@ -468,7 +470,7 @@ if (LOGIN_URL && EMAIL && PASSWORD && !onProduction && (!ONLY || routes.some((r)
       await new Promise((r) => setTimeout(r, 1500));
       if ((await visible(PASS_SEL)) >= 0 && page.url() === before) throw new Error('the sign-in did not go through (wrong password, a captcha, or a second factor?)');
       // Find pages: breadth-first over links that stay on private routes, never following sign-out or destructive links.
-      const privateRoutes = routes.filter((r) => r.isPrivate && !/^\/(login|signin|sign-in|signup|sign-up|register|auth|oauth)(\/|$)/.test(r.route) && (!ONLY || ONLY.has(r.route)));
+      const privateRoutes = routes.filter((r) => r.isPrivate && !/^\/(login|signin|sign-in|signup|sign-up|register|auth|oauth)(\/|$)/.test(r.route) && (!ONLY || process.env.CALQUE_SIGNIN_FIRST || ONLY.has(r.route)));
       const perRoute = new Map(), found = [], seen = new Set();
       const frontier = [new URL(page.url()).pathname];
       while (frontier.length && found.length < 40 && seen.size < 120) {
@@ -674,7 +676,9 @@ const cssMap = {};
 const tokens = {};
 for (const href of sheetUrls) {
   try {
-    const text = await (await fetch(href, fetchOpts)).text();
+    const res = await fetch(href, fetchOpts);
+    if (!res.ok || /text\/html/i.test(res.headers.get('content-type') || '')) throw new Error('not a stylesheet: ' + res.status);
+    const text = await res.text();
     const abs = text.replace(/url\((['"]?)(?!data:|https?:|#)([^'")]+)\1\)/g, (m, q, u) => `url(${q}${new URL(u, href).href}${q})`);
     // For snapshots only: vh frozen to the 800px scan viewport, since the viewer's frame is as tall as the page.
     // Reduced motion, as during the scan: those rules made unconditional, motion-only ones dropped.

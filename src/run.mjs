@@ -33,10 +33,12 @@ function detectKind() {
   if (evName === 'deployment_status') return /^production\b/i.test(event.deployment?.environment || '') || event.deployment?.production_environment === true ? 'production' : 'review';
   if (evName === 'status') return (event.branches || []).some((b) => b.name === event.repository?.default_branch) ? 'production' : 'review';
   if (evName === 'pull_request') return 'review';
+  // Run by hand (or by "Scan now" in Calque) on another branch than the default one: a review of that branch's preview.
+  if (evName === 'workflow_dispatch' && process.env.GITHUB_REF_NAME && event.repository?.default_branch && process.env.GITHUB_REF_NAME !== event.repository.default_branch) return 'review';
   return 'production';
 }
 const kind = detectKind();
-let branch = event.branches?.[0]?.name || event.deployment?.ref || event.pull_request?.head?.ref || process.env.GITHUB_HEAD_REF || '';
+let branch = event.branches?.[0]?.name || event.deployment?.ref || event.pull_request?.head?.ref || process.env.GITHUB_HEAD_REF || (evName === 'workflow_dispatch' ? process.env.GITHUB_REF_NAME || '' : '');
 // Vercel (and other hosts) report deployments with the commit SHA as ref, not the branch: ask GitHub which branch has
 // that commit at its head, so reviews, the Staging view and check_fix can find the branch by name.
 if (/^[0-9a-f]{40}$/i.test(branch) && process.env.GITHUB_TOKEN && process.env.GITHUB_REPOSITORY) {
@@ -130,9 +132,16 @@ if (kind === 'production' && mode !== 'full' && process.env.PAGEWISE_API_URL && 
   firstScan = !!st && !st.scannedAt;
   if (firstScan) console.log('Calque: first scan of this project, scanning every page.');
 }
+// A test account saved in Calque and never tried yet: the next review signs in, whatever the commit changed.
+let signinPending = false;
+if (kind === 'review' && process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TOKEN) {
+  const r = await fetch(process.env.PAGEWISE_API_URL.replace(/\/$/, '') + '/api/signin-status', { headers: { authorization: 'Bearer ' + process.env.PAGEWISE_TOKEN } }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+  signinPending = !!r?.pending;
+  if (signinPending) { process.env.CALQUE_SIGNIN_FIRST = '1'; console.log('Calque: test account not tried yet, signing in on this review.'); }
+}
 if (mode !== 'full' && !firstScan) {
   const c = changedRoutes();
-  if (c && c.size === 0 && mode === 'auto') { console.log(kind === 'review' ? 'Calque: this branch changes nothing on the site, skipping the review.' : 'Calque: nothing on the site changed in this commit, skipping.'); process.exit(0); }
+  if (c && c.size === 0 && mode === 'auto' && !signinPending) { console.log(kind === 'review' ? 'Calque: this branch changes nothing on the site, skipping the review.' : 'Calque: nothing on the site changed in this commit, skipping.'); process.exit(0); }
   if (c && c.size) only = c;
 }
 console.log(kind === 'review' ? `Calque: review of ${site} against ${prodSite}` : `Calque: production scan of ${site}`);
