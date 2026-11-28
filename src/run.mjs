@@ -105,7 +105,9 @@ function changedRoutes() {
   for (const f of files) {
     if (/\.(md|test\.[jt]sx?)$/.test(f) || f.startsWith('.github/') || f.startsWith('supabase/')) continue;
     // A page's own file (or, in an App Router or SvelteKit folder, a page or CSS file beside it) only affects that route.
-    const r = routes.find((x) => x.file === f) || routes.find((x) => /\/(page\.[^/]+|\+page[^/]*)$/.test('/' + x.file) && path.dirname(x.file) === path.dirname(f) && /\/(page|\+page)[^/]*$|\/[^/]+\.(css|module\.css)$/.test('/' + f));
+    // A stylesheet in the routes' root folder (app/globals.css) is shared by every page, so it is not one route's.
+    const rootDirs = new Set(['app', 'src/app', 'src/routes', 'pages', 'src/pages'].map((d) => (routes.root ? routes.root + '/' : '') + d));
+    const r = routes.find((x) => x.file === f) || (rootDirs.has(path.dirname(f)) && /\.css$/.test(f) ? null : routes.find((x) => /\/(page\.[^/]+|\+page[^/]*)$/.test('/' + x.file) && path.dirname(x.file) === path.dirname(f) && /\/(page|\+page)[^/]*$|\/[^/]+\.(css|module\.css)$/.test('/' + f)));
     if (!r) return null; // shared file: rescan everything
     hit.add(r.route);
   }
