@@ -37,20 +37,37 @@ function urlSeg(s) {
   return s.replace(/\[([^\]=]+)=[^\]]+\]/g, '[$1]').replace(/^\[\[(?!\.\.\.)([^\]]+)\]\]$/, '[[...$1]]');
 }
 
+// In a monorepo the site lives in a sub-folder (web/, apps/web…): with no routes at the root, the usual places are tried,
+// names that say "site" first. Files stay relative to the repo root; routes.root says where the app is.
+const APP_DIRS = ['web', 'site', 'www', 'website', 'marketing', 'frontend', 'apps/web', 'apps/site', 'apps/www', 'apps/website', 'apps/marketing', 'apps/landing'];
 export function readRoutes(repo) {
-  const d = deps(repo);
+  const here = readRoutesAt(repo, repo);
+  if (here.length) return Object.assign(here, { root: '' });
+  const extra = [];
+  for (const base of ['apps', 'packages']) try { for (const e of fs.readdirSync(path.join(repo, base), { withFileTypes: true })) if (e.isDirectory()) extra.push(base + '/' + e.name); } catch {}
+  for (const sub of [...APP_DIRS, ...extra.filter((x) => !APP_DIRS.includes(x))]) {
+    const dir = path.join(repo, sub);
+    if (!fs.existsSync(path.join(dir, 'package.json'))) continue;
+    const r = readRoutesAt(repo, dir);
+    if (r.length) return Object.assign(r, { root: sub });
+  }
+  return Object.assign(here, { root: '' });
+}
+
+function readRoutesAt(repo, appRoot) {
+  const d = deps(appRoot);
   const out = [];
   const seen = new Set();
   let framework = null;
   for (const c of CONVENTIONS) {
     if (c.needs && !d[c.needs]) continue;
     // The Pages Router only counts in a Next.js project; the App Router folder counts on its own (older checkouts).
-    if (c.framework === 'next' && c.mode === 'dir' && !d.next && !fs.existsSync(path.join(repo, 'next.config.js')) && !fs.existsSync(path.join(repo, 'next.config.ts')) && !fs.existsSync(path.join(repo, 'next.config.mjs'))) {
+    if (c.framework === 'next' && c.mode === 'dir' && !d.next && !fs.existsSync(path.join(appRoot, 'next.config.js')) && !fs.existsSync(path.join(appRoot, 'next.config.ts')) && !fs.existsSync(path.join(appRoot, 'next.config.mjs'))) {
       // A bare app/ folder without Next.js (Remix, React Router) is not an App Router.
       if (d['@remix-run/react'] || d['react-router'] || d['@react-router/dev']) continue;
     }
     for (const base of c.dirs) {
-      const root = path.join(repo, base);
+      const root = path.join(appRoot, base);
       if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) continue;
       const before = out.length;
       walk(repo, root, [], c, out, seen);

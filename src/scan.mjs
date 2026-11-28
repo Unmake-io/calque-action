@@ -79,6 +79,8 @@ const norm = (u) => { const x = new URL(u, origin); return (x.pathname.replace(/
 // No routes in the code (a framework Calque does not read, or a static site): the routes come from the site's own
 // URLs, the sitemap first, else the links of the home page (one level).
 const framework = routes.framework || null;
+const appRoot = routes.root || '';
+if (appRoot) console.log(`Site found in ${appRoot}/ (${framework}).`);
 if (!routes.length) {
   let paths = [...sitemap].filter((u) => { try { return new URL(u).host === new URL(origin).host || REVIEW; } catch { return false; } }).map(norm);
   if (paths.length < 2) {
@@ -603,7 +605,7 @@ for (const r of results) {
   r.css = [...new Set([...html.matchAll(/__PW_CSS__\/([0-9a-f]+)\.css/g)].map((m) => m[1]))];
 }
 
-fs.writeFileSync(path.join(outDir, 'raw.json'), JSON.stringify({ origin, review: REVIEW, framework, inferred: !framework, tokens, site, partial: !!ONLY, scannedRoutes: ONLY ? [...ONLY] : null, scannedAt: new Date().toISOString(), routes: [...byRoute.values()], unmatched, sitemapCount: sitemap.size, privateRoutes: routes.filter((r) => r.isPrivate).map((r) => ({ route: r.route, file: r.file })), pages: results }, null, 1));
+fs.writeFileSync(path.join(outDir, 'raw.json'), JSON.stringify({ origin, review: REVIEW, framework, inferred: !framework, appRoot, tokens, site, partial: !!ONLY, scannedRoutes: ONLY ? [...ONLY] : null, scannedAt: new Date().toISOString(), routes: [...byRoute.values()], unmatched, sitemapCount: sitemap.size, privateRoutes: routes.filter((r) => r.isPrivate).map((r) => ({ route: r.route, file: r.file })), pages: results }, null, 1));
 const timed = results.filter((r) => r.timing && !r.reused).sort((a, b) => b.timing.total - a.timing.total);
 const sum = (k) => Math.round(timed.reduce((n, r) => n + (r.timing[k] || 0), 0) / 1000);
 console.log('\nscanned', results.length, 'pages (' + results.filter((r) => r.reused).length + ' unchanged, results reused); sitemap', sitemap.size, 'urls; unmatched', unmatched.length);

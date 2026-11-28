@@ -15,8 +15,10 @@ const isProd = !REVIEW && /^prod/i.test(process.env.PAGEWISE_ENVIRONMENT || 'pro
 // ---------- source hints (grep, no AI) ----------
 // Source folders and files of the usual frameworks (Next.js, Astro, SvelteKit, Nuxt, Remix, plain sites); build output
 // and dependencies are left out.
-const SRC_DIRS = ['app', 'src', 'components', 'lib', 'pages', 'layouts', 'styles', 'assets', 'content'].filter((d) => fs.existsSync(path.join(repo, d)));
-if (!SRC_DIRS.length) SRC_DIRS.push('.');
+const ROOT = raw.appRoot || ''; // the site's folder in a monorepo (web/, apps/web…), '' at the root
+const inRoot = (f) => (ROOT ? ROOT + '/' : '') + f;
+const SRC_DIRS = ['app', 'src', 'components', 'lib', 'pages', 'layouts', 'styles', 'assets', 'content'].map(inRoot).filter((d) => fs.existsSync(path.join(repo, d)));
+if (!SRC_DIRS.length) SRC_DIRS.push(ROOT || '.');
 const SRC_INCLUDE = ['css', 'scss', 'tsx', 'ts', 'jsx', 'js', 'mjs', 'astro', 'svelte', 'vue', 'html', 'md', 'mdx'].map((e) => `--include=*.${e}`);
 const SRC_EXCLUDE = ['node_modules', '.next', 'dist', 'build', 'out', '.svelte-kit', '.nuxt', '.output', '.astro', '.vercel', 'coverage'].map((d) => `--exclude-dir=${d}`);
 // Routes inferred from URLs have no file: a static page whose heading appears in exactly one source file gets that file.
@@ -73,8 +75,8 @@ let n = 0;
 const add = (o) => issues.push({ id: 'i' + (++n), ...o });
 const pl = (k, word) => `${k} ${word}${k === 1 ? '' : 's'}`;
 
-const sitemapFile = ['app/sitemap.ts', 'app/sitemap.js', 'app/sitemap.xml', 'public/sitemap.xml', 'src/app/sitemap.ts', 'static/sitemap.xml', 'src/pages/sitemap.xml.ts', 'src/routes/sitemap.xml/+server.ts', 'astro.config.mjs', 'nuxt.config.ts'].find((f) => fs.existsSync(path.join(repo, f))) || 'the sitemap';
-const robotsFile = ['app/robots.ts', 'app/robots.js', 'public/robots.txt', 'src/app/robots.ts', 'static/robots.txt', 'src/pages/robots.txt.ts'].find((f) => fs.existsSync(path.join(repo, f))) || 'robots.txt';
+const sitemapFile = ['app/sitemap.ts', 'app/sitemap.js', 'app/sitemap.xml', 'public/sitemap.xml', 'src/app/sitemap.ts', 'static/sitemap.xml', 'src/pages/sitemap.xml.ts', 'src/routes/sitemap.xml/+server.ts', 'astro.config.mjs', 'nuxt.config.ts'].map(inRoot).find((f) => fs.existsSync(path.join(repo, f))) || 'the sitemap';
+const robotsFile = ['app/robots.ts', 'app/robots.js', 'public/robots.txt', 'src/app/robots.ts', 'static/robots.txt', 'src/pages/robots.txt.ts'].map(inRoot).find((f) => fs.existsSync(path.join(repo, f))) || 'robots.txt';
 const linkHints = (target) => grep(`href=[{"'\`]*${target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["'\`#?]`).slice(0, 2);
 
 // SEO + structure, per page
@@ -162,7 +164,7 @@ for (const [h, ps] of canonOther) add({ kind: 'Indexing', severity: 'high', titl
 if (canonPage.length) add({ kind: 'Indexing', severity: 'low', title: `Canonical points to another page on ${pl(canonPage.length, 'page')}`, detail: canonPage.slice(0, 5).map(([a, b]) => `${a} → ${b}`).join(' · ') + '. Fine for duplicates, a mistake for real pages: they will not appear in search.', pages: canonPage.map(([a]) => a), expected: 'Each page canonical to itself unless it duplicates another', rule: 'canonical-other' });
 
 // ---------- Security: headers, transport, exposed files, secrets in client code, cookies before consent ----------
-const secHint = (re) => ['next.config.ts', 'next.config.js', 'next.config.mjs', 'vercel.json', 'middleware.ts', 'proxy.ts', 'src/middleware.ts', 'netlify.toml', 'public/_headers', '_headers', 'static/_headers', 'astro.config.mjs', 'svelte.config.js', 'src/hooks.server.ts', 'nuxt.config.ts'].filter((f) => fs.existsSync(path.join(repo, f))).map((f) => {
+const secHint = (re) => ['next.config.ts', 'next.config.js', 'next.config.mjs', 'vercel.json', 'middleware.ts', 'proxy.ts', 'src/middleware.ts', 'netlify.toml', 'public/_headers', '_headers', 'static/_headers', 'astro.config.mjs', 'svelte.config.js', 'src/hooks.server.ts', 'nuxt.config.ts'].map(inRoot).filter((f) => fs.existsSync(path.join(repo, f))).map((f) => {
   const lines = fs.readFileSync(path.join(repo, f), 'utf8').split('\n'); const n = lines.findIndex((l) => re.test(l));
   return n >= 0 ? { file: f, line: n + 1, code: lines[n].trim().slice(0, 140) } : null;
 }).filter(Boolean).slice(0, 2);

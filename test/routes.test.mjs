@@ -54,3 +54,11 @@ test('routes inferred from URLs', () => {
   assert.equal(matchRoute(r, '/vendors/category').route, '/vendors/category');
   assert.equal(matchRoute(r, '/vendors/x/alternatives').route, '/vendors/[slug]/alternatives');
 });
+
+test('site in a monorepo sub-folder', () => {
+  const d = repo({}, ['web/app/page.tsx', 'web/app/pricing/page.tsx', 'supabase/x.sql']);
+  fs.writeFileSync(path.join(d, 'web/package.json'), JSON.stringify({ dependencies: { next: '15' } }));
+  const r = readRoutes(d);
+  assert.equal(r.root, 'web');
+  assert.deepEqual(list(r), ['/ web/app/page.tsx', '/pricing web/app/pricing/page.tsx']);
+});
