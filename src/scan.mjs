@@ -255,7 +255,9 @@ async function worker(list = queue, ctx = browser, cookies = null) {
           src: i.currentSrc, bytes: sizeOf[i.currentSrc] || 0, natural: i.naturalWidth, shown: Math.round(i.getBoundingClientRect().width),
           noDims: !(i.getAttribute('width') && i.getAttribute('height')) && getComputedStyle(i).aspectRatio === 'auto', lazy: i.loading === 'lazy', sel: sel(i),
         }));
-        const blocking = [...document.querySelectorAll('head script[src]:not([async]):not([defer]):not([type=module]):not([nomodule])')].map((s) => s.src);
+        // Parser-inserted scripts only: scripts a framework adds later (Next.js prefetches) are async by nature, even
+        // without the attribute, so the .async property is the test, not the attribute.
+        const blocking = [...document.querySelectorAll('head script[src]')].filter((s) => !s.async && !s.defer && s.type !== 'module' && !s.noModule).map((s) => s.src);
         const insecure = location.protocol === 'https:' ? [...new Set([...res.map((r) => r.name), ...[...document.querySelectorAll('img[src],script[src],link[href],iframe[src],video[src],audio[src],source[src]')].map((e) => e.src || e.href)].filter((u) => /^http:\/\//.test(u || '')))].slice(0, 20) : [];
         const scripts = [...new Set(res.filter((r) => /\.m?js(\?|$)/.test(r.name) || r.initiatorType === 'script').map((r) => r.name).filter((u) => { try { return new URL(u).host === location.host; } catch { return false; } }))];
         const thirdParty = [...new Set(res.map((r) => { try { return new URL(r.name).host; } catch { return ''; } }).filter((h) => h && h !== location.host))];
@@ -522,7 +524,8 @@ async function probe(p, read) {
   for (let hop = 0; hop < 6; hop++) {
     const ctl = AbortSignal.timeout(10000);
     res = await fetch(url, { ...fetchOpts, method: read ? 'GET' : 'HEAD', redirect: 'manual', signal: ctl }).catch(() => null);
-    if (res && res.status === 405) res = await fetch(url, { ...fetchOpts, redirect: 'manual', signal: AbortSignal.timeout(10000) }).catch(() => null);
+    // 405 (no HEAD) or a passing 5xx (a cold function, a host hiccup): ask again with a GET before judging the URL.
+    if (res && (res.status === 405 || res.status >= 500)) { if (res.status >= 500) await new Promise((r) => setTimeout(r, 1500)); res = await fetch(url, { ...fetchOpts, redirect: 'manual', signal: AbortSignal.timeout(15000) }).catch(() => null); }
     if (!res) res = await fetch(url, { ...fetchOpts, redirect: 'manual', signal: AbortSignal.timeout(25000) }).catch(() => null); // slow first render: one patient retry
     if (!res) return { status: 0, chain };
     if (res.status >= 300 && res.status < 400 && res.headers.get('location')) { res.body?.cancel().catch(() => {}); chain.push(url); url = new URL(res.headers.get('location'), url).href; continue; }
