@@ -85,7 +85,10 @@ export async function review({ data, site, prodSite, only, repo, out, event }) {
   fresh.sort((a, b) => order[a.severity] - order[b.severity]);
   // Recorded in Calque even when nothing looks different, so the staging view can say so.
   const slim = (i) => ({ fingerprint: i.fingerprint, kind: i.kind, severity: i.severity, title: i.title, pages: i.pages.slice(0, 20), pageCount: i.pages.length, where: i.token || i.file || (i.hints?.[0] ? `${i.hints[0].file}:${i.hints[0].line}` : i.selector || null), expected: i.expected || null });
-  const summary = { scanned: scanned.length, partial: !!only, prodScannedAt: base?.scannedAt || null, routesAdded: added, routesRemoved: removed, settingsChanged: rows.length, newCount: fresh.length, fixedCount: fixed.length, newIssues: fresh.slice(0, 60).map(slim), fixed: fixed.slice(0, 60).map(slim) };
+  // Production issues still present on this branch, with how many pages they reach here: lets an agent see a partial fix.
+  const now = new Map(data.issues.map((i) => [i.fingerprint, i]));
+  const still = (base?.issues || []).filter((i) => now.has(i.fingerprint)).slice(0, 200).map((i) => ({ fingerprint: i.fingerprint, prodPages: i.pages.length, previewPages: now.get(i.fingerprint).pages.length }));
+  const summary = { still, scanned: scanned.length, partial: !!only, prodScannedAt: base?.scannedAt || null, routesAdded: added, routesRemoved: removed, settingsChanged: rows.length, newCount: fresh.length, fixedCount: fixed.length, newIssues: fresh.slice(0, 60).map(slim), fixed: fixed.slice(0, 60).map(slim) };
   const link = await uploadReview(impacted, { data, site, out, event, base, summary });
   if (impacted.length) {
     const lines = impacted.slice(0, 20).map((x) => {
