@@ -165,7 +165,7 @@ async function reportEdits() {
   const { verdictOf } = await import('./edit-check.mjs');
   const pages = (() => { try { return JSON.parse(fs.readFileSync(path.join(out, 'raw.json'), 'utf8')).pages || []; } catch { return []; } })();
   const branch = process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF_NAME || null;
-  const checks = pages.flatMap((p) => p.editCheck || []).map((c) => ({ id: c.id, items: c.items, verdict: verdictOf(c.items), branch, sha: process.env.GITHUB_SHA || null, site, environment: process.env.PAGEWISE_ENVIRONMENT || null }));
+  const checks = pages.flatMap((p) => p.editCheck || []).map((c) => ({ id: c.id, items: c.items, verdict: verdictOf(c.items), branch, sha: process.env.GITHUB_SHA || null, site, environment: process.env.PAGEWISE_ENVIRONMENT || null })).filter((c) => c.verdict !== 'none');
   if (!checks.length) return;
   const line = checks.map((c) => `${c.verdict === 'done' ? 'done' : c.verdict === 'partial' ? 'partly done' : 'not done yet'}`).join(', ');
   console.log(`Calque: visual edits: ${line}`);

@@ -341,7 +341,22 @@ async function worker(list = queue, ctx = browser, cookies = null) {
       // Visual edits on this page: measured now, at the width they were made at (1280 px), before anything else changes the page.
       let editCheck;
       const editsHere = EDITS.filter((e) => e.page === q.path);
-      if (editsHere.length) editCheck = await Promise.all(editsHere.map((e) => page.evaluate(measureEdits, e.items).then((items) => ({ id: e.id, items })).catch(() => null))).then((l) => l.filter(Boolean));
+      // Edits made for tablet (up to 991 px) or mobile (up to 767 px) are measured with the window at 768 or 375 px.
+      if (editsHere.length) {
+        const acc = new Map(editsHere.map((e) => [e.id, e.items.map(() => null)]));
+        const widths = [...new Set(editsHere.flatMap((e) => e.items.map((i) => i.width || 1280)))].sort((a, b) => b - a);
+        for (const w of widths) {
+          if (w !== 1280) { await page.setViewport({ width: w, height: 800, deviceScaleFactor: 1 }); await new Promise((r) => setTimeout(r, 300)); }
+          for (const e of editsHere) {
+            const at = e.items.map((it, k) => [it, k]).filter(([it]) => (it.width || 1280) === w);
+            if (!at.length) continue;
+            const res = await page.evaluate(measureEdits, at.map(([it]) => it)).catch(() => null);
+            if (res) at.forEach(([, k], j) => { acc.get(e.id)[k] = res[j]; });
+          }
+        }
+        if (widths.some((w) => w !== 1280)) { await page.setViewport({ width: 1280, height: 800, deviceScaleFactor: 1 }); await new Promise((r) => setTimeout(r, 300)); }
+        editCheck = editsHere.map((e) => ({ id: e.id, items: acc.get(e.id).map((x) => x || { found: 0, props: {} }) }));
+      }
       // Pages from the same dynamic route share their template: the accessibility audit runs on the first one only.
       // Pages from the same dynamic route share their template: the costly colour-contrast rule runs on the first
       // one only; every other rule still runs on each page, since content (links, tables, code blocks) differs.

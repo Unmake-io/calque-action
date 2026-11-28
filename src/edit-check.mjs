@@ -21,6 +21,7 @@ export function measureEdits(items) {
     }
     const props = {};
     for (const [p, c] of Object.entries(it.changes || {})) {
+      if (p === 'note') continue; // a comment cannot be measured
       if (p === 'display') { props[p] = !els.length || els.every((e) => !e.getClientRects().length || getComputedStyle(e).display === 'none' || getComputedStyle(e).visibility === 'hidden') ? 'done' : 'not'; continue; }
       if (!els.length) { props[p] = 'not'; continue; }
       let ok;
@@ -42,7 +43,7 @@ export function measureEdits(items) {
 // One verdict for a request: done when every property of every element is done, partial when some are.
 export function verdictOf(items) {
   const all = items.flatMap((i) => Object.values(i.props));
-  if (!all.length) return 'not';
+  if (!all.length) return 'none'; // only comments: nothing to measure
   const done = all.filter((v) => v === 'done').length;
   return done === all.length ? 'done' : done || all.includes('partial') ? 'partial' : 'not';
 }
