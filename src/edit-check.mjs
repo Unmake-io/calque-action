@@ -22,6 +22,14 @@ export function measureEdits(items) {
     const props = {};
     for (const [p, c] of Object.entries(it.changes || {})) {
       if (p === 'note') continue; // a comment cannot be measured
+      // Deleted: no longer in the page. A match whose text differs is a sibling that moved into its place, not the
+      // element itself. Still there but hidden is only half of it (hidden is not deleted).
+      if (p === 'remove') {
+        const flat = (x) => String(x || '').replace(/\s+/g, '');
+        const same = it.text ? els.filter((e) => flat(e.textContent).slice(0, 40) === flat(it.text).slice(0, 40)) : els;
+        props[p] = !same.length ? 'done' : same.every((e) => !e.getClientRects().length || getComputedStyle(e).display === 'none') ? 'partial' : 'not';
+        continue;
+      }
       if (p === 'display') { props[p] = !els.length || els.every((e) => !e.getClientRects().length || getComputedStyle(e).display === 'none' || getComputedStyle(e).visibility === 'hidden') ? 'done' : 'not'; continue; }
       if (!els.length) { props[p] = 'not'; continue; }
       let ok;
