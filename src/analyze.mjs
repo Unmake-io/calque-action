@@ -444,6 +444,9 @@ const name = (rgb) => colourToken.get(rgb) ? `\`${colourToken.get(rgb)}\`` : 'no
 
 // ---------- the rest of the design system: palette, type scale, other buttons, links, fields ----------
 const ds = designSystem || (designSystem = { primary: null, variants: [] });
+// Tokens by kind (colour, radius, spacing, type…), for the viewer's edit mode: it offers them as values.
+ds.tokens = Object.fromEntries(Object.entries(groups).map(([k, l]) => [k, l.slice(0, 24).map(({ name, value, def }) => ({ name, value, def }))]));
+ds.radii = radii.slice(0, 8).map(([r]) => r);
 const pageCount = (key) => { const m = new Map(); for (const p of pages) for (const k of Object.keys(p.design?.[key] || {})) m.set(k, (m.get(k) || 0) + 1); return m; };
 // Palette: every colour the pages show (text and backgrounds), with the token that holds it, or none (hard-coded).
 {

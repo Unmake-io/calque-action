@@ -1,0 +1,47 @@
+// Visual edits check: runs in the rendered page (page.evaluate) at the scan width (1280 px, the width edits are made
+// at) and says, for each edited element and property, whether the page now shows the requested value. Deterministic:
+// computed styles and text, compared after the browser normalises both values the same way.
+// items: [{ selector, group, scope, tag, text, changes: { prop: { from, to, token } } }]
+// returns: [{ found, props: { prop: 'done' | 'partial' | 'not' } }]
+export function measureEdits(items) {
+  const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const probe = document.createElement('div');
+  probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;left:-9999px;top:0';
+  document.body.append(probe);
+  // The computed form of a value, for a property (colours become rgb(), lengths px, weights numbers).
+  const computed = (prop, v) => { probe.removeAttribute('style'); probe.style.cssText = 'position:absolute;visibility:hidden;left:-9999px;top:0'; probe.style.setProperty(prop, v); return getComputedStyle(probe).getPropertyValue(prop); };
+  const sides = { 'padding-block': ['padding-top', 'padding-bottom'], 'padding-inline': ['padding-left', 'padding-right'] };
+  const q = (s) => { try { return [...document.querySelectorAll(s)]; } catch { return []; } };
+  const out = items.map((it) => {
+    let els = q(it.scope === 'all' && it.group ? it.group : it.selector);
+    // The agent's change may move the element (a wrapper added, siblings reordered): find it again by tag and text.
+    if (!els.length && it.text) {
+      const want = [norm(it.changes.text?.to), norm(it.text)].filter(Boolean).map((t) => t.slice(0, 40));
+      els = q(it.tag).filter((e) => want.some((t) => norm(e.textContent).startsWith(t))).slice(0, it.scope === 'all' ? 999 : 1);
+    }
+    const props = {};
+    for (const [p, c] of Object.entries(it.changes || {})) {
+      if (p === 'display') { props[p] = !els.length || els.every((e) => !e.getClientRects().length || getComputedStyle(e).display === 'none' || getComputedStyle(e).visibility === 'hidden') ? 'done' : 'not'; continue; }
+      if (!els.length) { props[p] = 'not'; continue; }
+      let ok;
+      if (p === 'text') ok = els.map((e) => norm(e.textContent) === norm(c.to));
+      else {
+        const keys = sides[p] || [p];
+        ok = els.map((e) => { const cs = getComputedStyle(e); return keys.every((k) => { const want = computed(k, c.to); return want && cs.getPropertyValue(k) === want; }); });
+      }
+      const n = ok.filter(Boolean).length;
+      props[p] = n === ok.length ? 'done' : n ? 'partial' : 'not';
+    }
+    return { found: els.length, props };
+  });
+  probe.remove();
+  return out;
+}
+
+// One verdict for a request: done when every property of every element is done, partial when some are.
+export function verdictOf(items) {
+  const all = items.flatMap((i) => Object.values(i.props));
+  if (!all.length) return 'not';
+  const done = all.filter((v) => v === 'done').length;
+  return done === all.length ? 'done' : done || all.includes('partial') ? 'partial' : 'not';
+}

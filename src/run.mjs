@@ -141,7 +141,13 @@ if (process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TOKEN && mode !== 'full
   for (const [p, d] of Object.entries(st?.pages || {})) { if (d.signedIn || !d.capture) continue; try { const c = JSON.parse(d.capture); if (c.fp && c.blocks) prev[p] = c; } catch {} }
   fs.writeFileSync(prevFile, JSON.stringify(prev));
 }
-const env = { ...process.env, PAGEWISE_KIND: kind, PAGEWISE_PRODUCTION_URL: prodSite, PAGEWISE_PREV: fs.existsSync(prevFile) ? prevFile : '', ...(only ? { PAGEWISE_ONLY: [...only].join(',') } : {}) };
+// Visual edits the user sent from Calque and that are not done yet: the scan measures their elements (edit-check.mjs).
+const editsFile = path.join(out, 'edits.json');
+if (process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TOKEN) {
+  const ed = await fetch(process.env.PAGEWISE_API_URL.replace(/\/$/, '') + '/api/edits', { headers: { authorization: 'Bearer ' + process.env.PAGEWISE_TOKEN } }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (ed?.edits?.length) { fs.writeFileSync(editsFile, JSON.stringify(ed.edits)); console.log(`Calque: checking ${ed.edits.length} set(s) of visual edits.`); }
+}
+const env = { ...process.env, PAGEWISE_EDITS: fs.existsSync(editsFile) ? editsFile : '', PAGEWISE_KIND: kind, PAGEWISE_PRODUCTION_URL: prodSite, PAGEWISE_PREV: fs.existsSync(prevFile) ? prevFile : '', ...(only ? { PAGEWISE_ONLY: [...only].join(',') } : {}) };
 execFileSync(process.execPath, [path.join(here, 'scan.mjs'), repo, site, out], { stdio: 'inherit', env });
 execFileSync(process.execPath, [path.join(here, 'analyze.mjs'), repo, out], { stdio: 'inherit', env });
 
@@ -151,6 +157,21 @@ fs.writeFileSync(path.join(out, 'meta.json'), JSON.stringify(meta, null, 1));
 const summary = `### Calque\n\n${data.stats.scanned} pages scanned on ${site}${only ? ` (incremental: ${[...only].join(', ')})` : ''}\n\n${data.issues.length} issues: ${Object.entries(data.issues.reduce((m, i) => ((m[i.kind] = (m[i.kind] || 0) + 1), m), {})).map(([k, v]) => `${v} ${k}`).join(' · ')}\n`;
 if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
 console.log(summary);
+
+await reportEdits();
+// What the scan measured for the visual edits: recorded in Calque (done, partly done, or not yet).
+async function reportEdits() {
+  if (!fs.existsSync(editsFile)) return;
+  const { verdictOf } = await import('./edit-check.mjs');
+  const pages = (() => { try { return JSON.parse(fs.readFileSync(path.join(out, 'raw.json'), 'utf8')).pages || []; } catch { return []; } })();
+  const branch = process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF_NAME || null;
+  const checks = pages.flatMap((p) => p.editCheck || []).map((c) => ({ id: c.id, items: c.items, verdict: verdictOf(c.items), branch, sha: process.env.GITHUB_SHA || null, site, environment: process.env.PAGEWISE_ENVIRONMENT || null }));
+  if (!checks.length) return;
+  const line = checks.map((c) => `${c.verdict === 'done' ? 'done' : c.verdict === 'partial' ? 'partly done' : 'not done yet'}`).join(', ');
+  console.log(`Calque: visual edits: ${line}`);
+  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\nVisual edits from Calque: ${line}\n`);
+  await fetch(process.env.PAGEWISE_API_URL.replace(/\/$/, '') + '/api/edits', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + process.env.PAGEWISE_TOKEN }, body: JSON.stringify({ checks }) }).catch(() => {});
+}
 
 // A preview is never stored as the project's state: it is compared with production and reported on the pull request.
 if (kind === 'review') {

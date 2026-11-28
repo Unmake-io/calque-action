@@ -6,6 +6,7 @@ import path from 'node:path';
 import puppeteer from 'puppeteer-core';
 import { createRequire } from 'node:module';
 import { readRoutes, matchRoute, inferRoutes } from './routes.mjs';
+import { measureEdits } from './edit-check.mjs';
 
 const require = createRequire(import.meta.url);
 const axeSource = fs.readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8');
@@ -16,6 +17,8 @@ const CONCURRENCY = Number(process.env.PAGEWISE_CONCURRENCY || 8);
 // Reuse: a page whose HTML (and the CSS and JS files it loads) is the same as at the previous scan keeps that scan's
 // results instead of being rendered again, for up to a week (then it is rendered anyway). PAGEWISE_PREV is a JSON
 // map path -> previous capture ({ fp, at, blocks, html… }); mode "full" renders everything.
+// Visual edits waiting for a change (from Calque, written by run.mjs): their elements are measured on each page rendered.
+const EDITS = (() => { try { return JSON.parse(fs.readFileSync(process.env.PAGEWISE_EDITS || '', 'utf8')); } catch { return []; } })();
 const PREV = (() => { try { return JSON.parse(fs.readFileSync(process.env.PAGEWISE_PREV || '', 'utf8')); } catch { return {}; } })();
 const REUSE = process.env.PAGEWISE_MODE !== 'full' && !!Object.keys(PREV).length;
 const REUSE_MAX_AGE = 7 * 864e5;
@@ -144,7 +147,7 @@ async function worker(list = queue, ctx = browser, cookies = null) {
         const file = await fetch(prev.blocks, { signal: AbortSignal.timeout(15000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
         if (file && !Array.isArray(file) && file.result) {
           fs.mkdirSync(path.join(outDir, 'blocks'), { recursive: true }); fs.writeFileSync(path.join(outDir, 'blocks', id + '.json'), JSON.stringify(file));
-          results.push({ ...file.result, ...q, id, fp, reused: prev, snapshot: false, image: false, rawHtml: servedHtml });
+          results.push({ ...file.result, ...q, id, fp, reused: prev, snapshot: false, image: false, rawHtml: servedHtml, editCheck: undefined });
           process.stdout.write('=');
           continue;
         }
@@ -335,6 +338,10 @@ async function worker(list = queue, ctx = browser, cookies = null) {
         return out;
       }).catch(() => []);
       t.read = Date.now() - t0 - t.load;
+      // Visual edits on this page: measured now, at the width they were made at (1280 px), before anything else changes the page.
+      let editCheck;
+      const editsHere = EDITS.filter((e) => e.page === q.path);
+      if (editsHere.length) editCheck = await Promise.all(editsHere.map((e) => page.evaluate(measureEdits, e.items).then((items) => ({ id: e.id, items })).catch(() => null))).then((l) => l.filter(Boolean));
       // Pages from the same dynamic route share their template: the accessibility audit runs on the first one only.
       // Pages from the same dynamic route share their template: the costly colour-contrast rule runs on the first
       // one only; every other rule still runs on each page, since content (links, tables, code blocks) differs.
@@ -396,7 +403,7 @@ async function worker(list = queue, ctx = browser, cookies = null) {
       try { for (const c of (await cdp.send('Network.getAllCookies')).cookies) { const k = c.name + '@' + c.domain; if (seenCookies.has(k)) continue; seenCookies.add(k); cookies.push({ name: c.name, domain: c.domain, secure: c.secure, httpOnly: c.httpOnly, sameSite: c.sameSite || null, session: c.session, days: c.expires > 0 ? Math.round((c.expires * 1000 - Date.now()) / 864e5) : 0 }); } } catch {}
       const sec = Object.fromEntries(['strict-transport-security', 'content-security-policy', 'content-security-policy-report-only', 'x-frame-options', 'x-content-type-options', 'referrer-policy', 'permissions-policy', 'access-control-allow-origin', 'access-control-allow-credentials', 'server', 'x-powered-by'].map((h) => [h, hdr[h] || null]));
       const hops = resp ? resp.request().redirectChain().map((r) => r.url()) : [];
-      const result = { ...q, id, fp, blocks: blocks.length, status: resp?.status() ?? 0, finalPath, redirected: finalPath !== q.path, xRobots: hdr['x-robots-tag'] || null, hops, headers: sec, cookies, ...data, ...extra, axe, timing: t, capturedHeight: Math.min(fullH, MAX_CAPTURE_HEIGHT), snapshot: true, image: snap.needsImage };
+      const result = { ...q, id, fp, blocks: blocks.length, status: resp?.status() ?? 0, finalPath, redirected: finalPath !== q.path, xRobots: hdr['x-robots-tag'] || null, hops, headers: sec, cookies, ...data, ...extra, axe, editCheck, timing: t, capturedHeight: Math.min(fullH, MAX_CAPTURE_HEIGHT), snapshot: true, image: snap.needsImage };
       // Block file: the hashes for change detection, plus this page's result so an unchanged page can reuse it.
       const { rawHtml: _omit, ...keep } = result;
       fs.mkdirSync(path.join(outDir, 'blocks'), { recursive: true });
