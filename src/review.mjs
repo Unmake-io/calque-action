@@ -147,7 +147,7 @@ async function uploadReview(impacted, { data, site, out, event, base, summary })
   const auth = { authorization: 'Bearer ' + process.env.PAGEWISE_TOKEN };
   try {
     const pr = event.pull_request?.number || '';
-    const meta = { sha: event.deployment?.sha || event.sha || event.pull_request?.head?.sha || process.env.GITHUB_SHA, branch: event.branches?.[0]?.name || event.deployment?.ref || event.pull_request?.head?.ref || '', pr, site, summary };
+    const meta = { sha: event.deployment?.sha || event.sha || event.pull_request?.head?.sha || process.env.GITHUB_SHA, branch: process.env.CALQUE_BRANCH || event.branches?.[0]?.name || event.deployment?.ref || event.pull_request?.head?.ref || '', pr, site, summary };
     const res = await fetch(api + '/api/reviews', { method: 'POST', headers: { 'content-type': 'application/json', ...auth }, body: JSON.stringify({ meta, pages: impacted.map((x) => ({ path: x.path, id: data.pages[x.path].id, css: data.pages[x.path].css || [] })) }) });
     if (!res.ok) return null;
     const { reviewId, projectId, uploads, css } = await res.json();

@@ -36,7 +36,15 @@ function detectKind() {
   return 'production';
 }
 const kind = detectKind();
-const branch = event.branches?.[0]?.name || event.deployment?.ref || event.pull_request?.head?.ref || process.env.GITHUB_HEAD_REF || '';
+let branch = event.branches?.[0]?.name || event.deployment?.ref || event.pull_request?.head?.ref || process.env.GITHUB_HEAD_REF || '';
+// Vercel (and other hosts) report deployments with the commit SHA as ref, not the branch: ask GitHub which branch has
+// that commit at its head, so reviews, the Staging view and check_fix can find the branch by name.
+if (/^[0-9a-f]{40}$/i.test(branch) && process.env.GITHUB_TOKEN && process.env.GITHUB_REPOSITORY) {
+  const r = await fetch(`https://api.github.com/repos/${process.env.GITHUB_REPOSITORY}/commits/${branch}/branches-where-head`, { headers: { authorization: 'Bearer ' + process.env.GITHUB_TOKEN, accept: 'application/vnd.github+json' } }).then((x) => (x.ok ? x.json() : [])).catch(() => []);
+  const names = (r || []).map((b) => b.name).filter((n) => n !== event.repository?.default_branch);
+  if (names.length) branch = names.includes('staging') ? 'staging' : names[0];
+}
+process.env.CALQUE_BRANCH = branch;
 // Vercel's branch URL: <project>-git-<branch slug>-<team>.vercel.app (branch lowercased, other characters as dashes).
 const slug = (b) => b.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 function previewUrl() {
@@ -164,7 +172,7 @@ async function reportEdits() {
   if (!fs.existsSync(editsFile)) return;
   const { verdictOf } = await import('./edit-check.mjs');
   const pages = (() => { try { return JSON.parse(fs.readFileSync(path.join(out, 'raw.json'), 'utf8')).pages || []; } catch { return []; } })();
-  const branch = process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF_NAME || null;
+  const branch = process.env.CALQUE_BRANCH || process.env.GITHUB_HEAD_REF || null;
   const checks = pages.flatMap((p) => p.editCheck || []).map((c) => ({ id: c.id, items: c.items, verdict: verdictOf(c.items), branch, sha: process.env.GITHUB_SHA || null, site, environment: process.env.PAGEWISE_ENVIRONMENT || null })).filter((c) => c.verdict !== 'none');
   if (!checks.length) return;
   const line = checks.map((c) => `${c.verdict === 'done' ? 'done' : c.verdict === 'partial' ? 'partly done' : 'not done yet'}`).join(', ');
@@ -175,6 +183,11 @@ async function reportEdits() {
 
 // A preview is never stored as the project's state: it is compared with production and reported on the pull request.
 if (kind === 'review') {
+  // How the test account went, for the viewer ("36 product pages scanned", or why not).
+  try {
+    const si = JSON.parse(fs.readFileSync(path.join(out, 'raw.json'), 'utf8')).site?.signedIn;
+    if (si?.tried && process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TOKEN) await fetch(process.env.PAGEWISE_API_URL.replace(/\/$/, '') + '/api/signin-status', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + process.env.PAGEWISE_TOKEN }, body: JSON.stringify({ ok: !si.error, pages: si.pages || 0, error: si.error || null, branch: process.env.CALQUE_BRANCH || null }) });
+  } catch {}
   const { review } = await import('./review.mjs');
   await review({ data, site, prodSite, only, repo, out, event });
   // Signed-in pages exist only on previews: they are kept in Calque as their own pages, apart from production's.

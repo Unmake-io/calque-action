@@ -438,11 +438,13 @@ await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
 // links between private routes to find real pages (one or two per route), then scan them like the others.
 const LOGIN_URL = process.env.PAGEWISE_LOGIN_URL, EMAIL = process.env.PAGEWISE_TEST_EMAIL, PASSWORD = process.env.PAGEWISE_TEST_PASSWORD;
 const signedIn = { tried: false };
-if (LOGIN_URL && EMAIL && PASSWORD && !ONLY) {
+// An incremental scan signs in only when the commit touched product pages, and then scans only those.
+const prodHost0 = (() => { try { return new URL(process.env.PAGEWISE_PRODUCTION_URL || '').host; } catch { return ''; } })();
+const onProduction = !REVIEW || new URL(origin).host === prodHost0;
+if (LOGIN_URL && EMAIL && PASSWORD && onProduction) console.log('Calque: product pages are scanned on previews and staging only, never on production.');
+if (LOGIN_URL && EMAIL && PASSWORD && !onProduction && (!ONLY || routes.some((r) => r.isPrivate && ONLY.has(r.route)))) {
   signedIn.tried = true;
-  const prodHost = (() => { try { return new URL(process.env.PAGEWISE_PRODUCTION_URL || '').host; } catch { return ''; } })();
-  if (!REVIEW || new URL(origin).host === prodHost) { signedIn.error = 'Signed-in pages are only scanned on previews and staging, never on production.'; console.log('Calque: ' + signedIn.error); }
-  else {
+  {
     const ctx = await browser.createBrowserContext();
     const page = await openPage(ctx);
     await page.setUserAgent(UA);
@@ -466,7 +468,7 @@ if (LOGIN_URL && EMAIL && PASSWORD && !ONLY) {
       await new Promise((r) => setTimeout(r, 1500));
       if ((await visible(PASS_SEL)) >= 0 && page.url() === before) throw new Error('the sign-in did not go through (wrong password, a captcha, or a second factor?)');
       // Find pages: breadth-first over links that stay on private routes, never following sign-out or destructive links.
-      const privateRoutes = routes.filter((r) => r.isPrivate && !/^\/(login|signin|sign-in|signup|sign-up|register|auth|oauth)(\/|$)/.test(r.route));
+      const privateRoutes = routes.filter((r) => r.isPrivate && !/^\/(login|signin|sign-in|signup|sign-up|register|auth|oauth)(\/|$)/.test(r.route) && (!ONLY || ONLY.has(r.route)));
       const perRoute = new Map(), found = [], seen = new Set();
       const frontier = [new URL(page.url()).pathname];
       while (frontier.length && found.length < 40 && seen.size < 120) {
