@@ -113,7 +113,14 @@ function changedRoutes() {
 }
 
 let only = null;
-if (mode !== 'full') {
+// No production scan yet (a new install): the first one is always full, whatever the commit touched.
+let firstScan = false;
+if (kind === 'production' && mode !== 'full' && process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TOKEN) {
+  const st = await fetch(process.env.PAGEWISE_API_URL.replace(/\/$/, '') + '/api/state', { headers: { authorization: 'Bearer ' + process.env.PAGEWISE_TOKEN } }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  firstScan = !!st && !st.scannedAt;
+  if (firstScan) console.log('Calque: first scan of this project, scanning every page.');
+}
+if (mode !== 'full' && !firstScan) {
   const c = changedRoutes();
   if (c && c.size === 0 && mode === 'auto') { console.log(kind === 'review' ? 'Calque: this branch changes nothing on the site, skipping the review.' : 'Calque: nothing on the site changed in this commit, skipping.'); process.exit(0); }
   if (c && c.size) only = c;
