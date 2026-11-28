@@ -184,6 +184,9 @@ async function worker(list = queue, ctx = browser, cookies = null) {
       const blocks = await page.evaluate(() => {
         const hash = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h.toString(36); };
         const path = (el) => { const parts = []; while (el && el !== document.body && parts.length < 14) { const p = el.parentElement; if (!p) break; const same = [...p.children].filter((c) => c.tagName === el.tagName); parts.unshift(el.tagName.toLowerCase() + (same.length > 1 ? `:nth-of-type(${same.indexOf(el) + 1})` : '')); el = p; } return 'body > ' + parts.join(' > '); };
+        // Asset URLs without what changes on every deploy: Vercel's ?dpl= deployment id, and the resize parameters of
+        // Next.js images (the image itself is the url parameter). Otherwise every image looks changed after each deploy.
+        const stable = (u) => { if (!u) return ''; try { const x = new URL(u, location.href); if (x.pathname === '/_next/image') return x.searchParams.get('url') || u; x.searchParams.delete('dpl'); return x.pathname + x.search; } catch { return u; } };
         const out = []; let n = 0;
         for (const el of document.body.querySelectorAll('header, nav, footer, section, article, aside, main > div, h1, h2, h3, h4, p, li, a, button, img, picture, svg, form, table, figure, blockquote, label, input, select, textarea, [class*="card"]')) {
           if (++n > 1500 || out.length >= 450) break;
@@ -191,7 +194,7 @@ async function worker(list = queue, ctx = browser, cookies = null) {
           const r = el.getBoundingClientRect(); if (r.width < 8 || r.height < 8) continue;
           const cs = getComputedStyle(el); if (cs.visibility === 'hidden' || cs.display === 'none' || +cs.opacity === 0) continue;
           const text = (el.innerText || el.getAttribute('alt') || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 600);
-          const look = [cs.color, cs.backgroundColor, cs.fontSize, cs.fontWeight, cs.fontFamily.split(',')[0], cs.borderRadius, cs.borderTopWidth, cs.borderTopColor, cs.paddingTop, cs.paddingLeft, cs.gap, cs.boxShadow, el.tagName === 'IMG' ? '' : Math.round(r.width / 12), el.tagName === 'IMG' ? '' : Math.round(r.height / 12), el.getAttribute('src') || '', el.getAttribute('href') || ''].join('|');
+          const look = [cs.color, cs.backgroundColor, cs.fontSize, cs.fontWeight, cs.fontFamily.split(',')[0], cs.borderRadius, cs.borderTopWidth, cs.borderTopColor, cs.paddingTop, cs.paddingLeft, cs.gap, cs.boxShadow, el.tagName === 'IMG' ? '' : Math.round(r.width / 12), el.tagName === 'IMG' ? '' : Math.round(r.height / 12), stable(el.getAttribute('src')), stable(el.getAttribute('href'))].join('|');
           out.push([path(el), hash(el.tagName + '|' + text + '|' + look), hash(el.tagName + '|' + text)]);
         }
         return out;
@@ -210,8 +213,29 @@ async function worker(list = queue, ctx = browser, cookies = null) {
       // across pages). The viewer renders it in a sandboxed iframe. Pages with canvas or video, which a snapshot
       // cannot show, also get an image capture.
       // No scrolling needed: lazy images keep their src in the snapshot and load when the viewer shows them.
-      const snap = await page.evaluate(() => {
+      const snap = await page.evaluate((vh) => {
+        // Scroll-driven sections pin a stage (sticky, or settled by script) inside a tall track (400vh and the like).
+        // The snapshot is shown at full height without scrolling, so it would show the stage at the top of a mostly
+        // empty track: shrink a track taller than two screens whose in-flow content fills under 40% of it.
+        // Marked on the live page, applied to the copy below.
+        for (const el of document.body.querySelectorAll('div, section, article, main')) {
+          const h = el.getBoundingClientRect().height;
+          if (h < innerHeight * 2) continue;
+          const kids = [...el.children].filter((c) => !/absolute|fixed/.test(getComputedStyle(c).position));
+          const filled = kids.reduce((t, c) => t + c.getBoundingClientRect().height, 0);
+          if (filled > 0 && filled < h * 0.4) { el.setAttribute('data-pw-track', ''); kids.forEach((c) => { if (getComputedStyle(c).position === 'sticky') c.setAttribute('data-pw-stage', ''); }); }
+        }
         const doc = document.documentElement.cloneNode(true);
+        document.querySelectorAll('[data-pw-stage],[data-pw-track]').forEach((n) => { n.removeAttribute('data-pw-stage'); n.removeAttribute('data-pw-track'); });
+        doc.querySelectorAll('[data-pw-track]').forEach((n) => { n.style.setProperty('height', 'auto', 'important'); n.style.setProperty('min-height', '0', 'important'); });
+        doc.querySelectorAll('[data-pw-stage]').forEach((n) => n.style.setProperty('position', 'relative', 'important'));
+        // vh units would grow with the viewer's frame, which is as tall as the page: freeze them to the scan's viewport.
+        // The scan runs with reduced motion (final states, no animations); the viewer's frame does not, so the
+        // reduced-motion rules are made unconditional and the motion-only ones dropped.
+        const fixVh = (t) => t.replace(/(-?\d*\.?\d+)(?:s|l|d)?vh\b/g, (m, n) => `${+(n * vh / 100).toFixed(2)}px`)
+          .replace(/\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)/gi, '(min-width:0px)').replace(/\(\s*prefers-reduced-motion\s*:\s*no-preference\s*\)/gi, '(max-width:-1px)');
+        doc.querySelectorAll('[style*="vh"]').forEach((n) => n.setAttribute('style', fixVh(n.getAttribute('style'))));
+        doc.querySelectorAll('style').forEach((n) => { n.textContent = fixVh(n.textContent); });
         doc.querySelectorAll('script, noscript, iframe, link[rel=preload], link[rel=modulepreload], link[rel=prefetch]').forEach((n) => n.remove());
         // freeze lazy images and form state into attributes
         const live = [...document.images], copies = [...doc.querySelectorAll('img')];
@@ -219,7 +243,7 @@ async function worker(list = queue, ctx = browser, cookies = null) {
         const sheets = [...doc.querySelectorAll('link[rel=stylesheet]')].map((l) => { const href = new URL(l.getAttribute('href'), location.href).href; l.setAttribute('data-pw-css', href); return href; });
         const needsImage = !![...document.querySelectorAll('canvas, video')].find((el) => { const r = el.getBoundingClientRect(); return r.width > 120 && r.height > 80; });
         return { html: '<!DOCTYPE html>' + doc.outerHTML, sheets, needsImage, width: document.documentElement.scrollWidth };
-      });
+      }, 800);
       const fullH = await page.evaluate(() => document.documentElement.scrollHeight);
       fs.mkdirSync(path.join(outDir, 'snapshots'), { recursive: true });
       fs.writeFileSync(path.join(outDir, 'snapshots', id + '.html'), snap.html);
@@ -237,7 +261,7 @@ async function worker(list = queue, ctx = browser, cookies = null) {
       try { for (const c of (await cdp.send('Network.getAllCookies')).cookies) { const k = c.name + '@' + c.domain; if (seenCookies.has(k)) continue; seenCookies.add(k); cookies.push({ name: c.name, domain: c.domain, secure: c.secure, httpOnly: c.httpOnly, sameSite: c.sameSite || null, session: c.session, days: c.expires > 0 ? Math.round((c.expires * 1000 - Date.now()) / 864e5) : 0 }); } } catch {}
       const sec = Object.fromEntries(['strict-transport-security', 'content-security-policy', 'content-security-policy-report-only', 'x-frame-options', 'x-content-type-options', 'referrer-policy', 'permissions-policy', 'access-control-allow-origin', 'access-control-allow-credentials', 'server', 'x-powered-by'].map((h) => [h, hdr[h] || null]));
       const hops = resp ? resp.request().redirectChain().map((r) => r.url()) : [];
-      fs.mkdirSync(path.join(outDir, 'blocks'), { recursive: true }); fs.writeFileSync(path.join(outDir, 'blocks', id + '.json'), JSON.stringify(blocks));
+      fs.mkdirSync(path.join(outDir, 'blocks'), { recursive: true }); fs.writeFileSync(path.join(outDir, 'blocks', id + '.json'), JSON.stringify(['v2', ...blocks])); // version marker: see BLOCKS_VERSION in changes.mjs
       results.push({ ...q, id, blocks: blocks.length, status: resp?.status() ?? 0, finalPath, redirected: finalPath !== q.path, xRobots: hdr['x-robots-tag'] || null, hops, headers: sec, cookies, ...data, ...extra, axe, timing: t, capturedHeight: Math.min(fullH, MAX_CAPTURE_HEIGHT), snapshot: true, image: snap.needsImage });
       process.stdout.write('.');
     } catch (e) {
@@ -468,8 +492,12 @@ for (const href of sheetUrls) {
   try {
     const text = await (await fetch(href, fetchOpts)).text();
     const abs = text.replace(/url\((['"]?)(?!data:|https?:|#)([^'")]+)\1\)/g, (m, q, u) => `url(${q}${new URL(u, href).href}${q})`);
-    const hash = createHash('sha1').update(abs).digest('hex').slice(0, 16);
-    fs.writeFileSync(path.join(outDir, 'css', hash + '.css'), abs);
+    // For snapshots only: vh frozen to the 800px scan viewport, since the viewer's frame is as tall as the page.
+    // Reduced motion, as during the scan: those rules made unconditional, motion-only ones dropped.
+    const forSnap = abs.replace(/(-?\d*\.?\d+)(?:s|l|d)?vh\b/g, (m, n) => `${+(n * 8).toFixed(2)}px`)
+      .replace(/\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)/gi, '(min-width:0px)').replace(/\(\s*prefers-reduced-motion\s*:\s*no-preference\s*\)/gi, '(max-width:-1px)');
+    const hash = createHash('sha1').update(forSnap).digest('hex').slice(0, 16);
+    fs.writeFileSync(path.join(outDir, 'css', hash + '.css'), forSnap);
     cssMap[href] = hash;
     // Design tokens: custom properties, where they are declared and how often the CSS uses them.
     for (const m of abs.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)) {

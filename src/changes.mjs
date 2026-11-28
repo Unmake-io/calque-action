@@ -9,8 +9,17 @@ function unmatched(a, b) { // items of a whose hash is not in b (as a multiset)
 }
 const multiset = (arr) => arr.slice().sort().join('\n');
 
-export function diffBlocks(prev, next) {
-  if (!Array.isArray(prev) || !Array.isArray(next) || !prev.length || !next.length) return null;
+// Block files start with a version marker when the way blocks are hashed changes (v2: asset URLs without Vercel's
+// deployment id). Blocks hashed differently cannot be compared: that scan becomes the new baseline, with no change.
+export const BLOCKS_VERSION = 'v2';
+const versionOf = (arr) => (typeof arr[0] === 'string' ? arr[0] : 'v1');
+const body = (arr) => (typeof arr[0] === 'string' ? arr.slice(1) : arr);
+
+export function diffBlocks(prevAll, nextAll) {
+  if (!Array.isArray(prevAll) || !Array.isArray(nextAll)) return null;
+  if (versionOf(prevAll) !== versionOf(nextAll)) return null;
+  const prev = body(prevAll), next = body(nextAll);
+  if (!prev.length || !next.length) return null;
   const fresh = unmatched(next, prev), gone = unmatched(prev, next);
   if (!fresh.length && !gone.length) return null;
   const prevK = new Map(prev.map((b) => [b[0], b])), nextK = new Map(next.map((b) => [b[0], b]));
