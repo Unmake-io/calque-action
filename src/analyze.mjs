@@ -390,21 +390,27 @@ const toRgb = (v) => {
   return null;
 };
 const hex = (rgb) => { const [r, g, b, a] = rgb.split(',').map(Number); return '#' + [r, g, b].map((x) => x.toString(16).padStart(2, '0')).join('') + (a !== undefined ? ` at ${Math.round(a * 100)}%` : ''); };
-const defs = new Map(); // token -> {file, line}
+const defs = new Map(); // token -> "file:line"
+// Where each token is declared: only the site's own source folders (not tools, fixtures or mockups elsewhere in the
+// repo), and when it is declared more than once, the declaration holding the value the site actually serves.
+const declared = new Map(); // token -> [{ at, value }]
 try {
-  for (const l of execFileSync('grep', ['-rnoE', '--include=*.css', '-e', '--[a-zA-Z0-9-]+ *:', '.'], { cwd: repo, encoding: 'utf8', maxBuffer: 5e7 }).split('\n')) {
-    const m = l.match(/^\.\/(.+?):(\d+):(--[\w-]+)/); if (m && !m[1].includes('node_modules') && !defs.has(m[3])) defs.set(m[3], `${m[1]}:${m[2]}`);
+  for (const l of execFileSync('grep', ['-rnoE', '--include=*.css', '--include=*.scss', ...SRC_EXCLUDE, '-e', '--[a-zA-Z0-9-]+ *:[^;}]+', ...SRC_DIRS], { cwd: repo, encoding: 'utf8', maxBuffer: 5e7 }).split('\n')) {
+    const m = l.match(/^(?:\.\/)?(.+?):(\d+):(--[\w-]+) *:(.+)$/); if (!m) continue;
+    if (!declared.has(m[3])) declared.set(m[3], []);
+    declared.get(m[3]).push({ at: `${m[1]}:${m[2]}`, value: m[4].trim().toLowerCase().replace(/\s+/g, ' ') });
   }
 } catch {}
+const defFor = (name, value) => { const c = declared.get(name); if (!c) return undefined; const v = String(value || '').trim().toLowerCase().replace(/\s+/g, ' '); return (c.find((x) => x.value === v) || c[0]).at; };
 // Tokens the repo declares itself (framework internals such as --tw-* are left out when the repo has its own).
-const tok = Object.entries(raw.tokens || {}).filter(([n, t]) => t.uses > 0 && Object.keys(t.values).length && !n.startsWith('--tw-') && (!defs.size || defs.has(n)));
+const tok = Object.entries(raw.tokens || {}).filter(([n, t]) => t.uses > 0 && Object.keys(t.values).length && !n.startsWith('--tw-') && (!declared.size || declared.has(n)));
 const kindOf = (name, v) => toRgb(v) || /^(oklch|hsl|color-mix|lab|lch)\(/.test(v) ? 'colour' : /radius|round/.test(name) ? 'radius' : /font|family/.test(name) && !/size|weight/.test(name) ? 'font' : /space|gap|pad|margin|gutter|actions/.test(name) ? 'spacing' : /shadow/.test(name) ? 'shadow' : /size|text|leading|line/.test(name) ? 'type' : 'other';
 const groups = {};
 const colourToken = new Map(); // rgb -> token
 for (const [name, t] of tok.sort((a, b) => b[1].uses - a[1].uses)) {
   const [scope, value] = Object.entries(t.values)[0];
   const k = kindOf(name, value);
-  (groups[k] ||= []).push({ name, value, scope, uses: t.uses, def: defs.get(name) });
+  (groups[k] ||= []).push({ name, value, scope, uses: t.uses, def: defFor(name, value) });
   const rgb = toRgb(value); if (rgb && !colourToken.has(rgb)) colourToken.set(rgb, name);
 }
 const sum = (key) => { const m = {}; for (const p of pages) for (const [k, n] of Object.entries(p.design?.[key] || {})) m[k] = (m[k] || 0) + n; return Object.entries(m).sort((a, b) => b[1] - a[1]); };
