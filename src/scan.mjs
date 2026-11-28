@@ -397,31 +397,51 @@ try { const l = await fetch(origin + '/llms.txt', fetchOpts); site.llmsTxt = l.o
 // loading those pages in the browser.
 const scannedPaths = new Set(results.map((r) => r.path));
 const toCheck = new Map(); // path -> { fromSitemap, from:Set }
-const want = (p, o) => { if (scannedPaths.has(p)) return; if (!toCheck.has(p)) toCheck.set(p, { fromSitemap: false, from: new Set() }); const c = toCheck.get(p); if (o.sitemap) c.fromSitemap = true; if (o.from) c.from.add(o.from); };
+const want = (p, o) => { if (scannedPaths.has(p)) return; if (!toCheck.has(p)) toCheck.set(p, { fromSitemap: false, from: new Set() }); const c = toCheck.get(p); if (o.sitemap) c.fromSitemap = true; if (o.route) c.route = o.route; if (o.from) c.from.add(o.from); };
 for (const r of results) for (const l of r.links || []) if (!routes.some((x) => x.isPrivate && (l === x.route || l.startsWith(x.route + '/')))) want(l, { from: r.path });
-// Sitemap: every URL of the static routes and of anything unmatched; dynamic routes are sampled (up to 40 each),
-// which is enough to catch a broken template or a stale data source without requesting thousands of pages.
+// Sitemap: every URL, dynamic items included (a page per CMS item is where a stale data source shows up). Each one
+// is read up to </head> only, so a few thousand URLs cost about half a minute and no browser.
 if (!ONLY) {
   for (const u of unmatched) want(u, { sitemap: true });
-  for (const r of byRoute.values()) for (const p of r.dynamic ? r.sitemapUrls.filter((_, i, a) => a.length <= 40 || i % Math.ceil(a.length / 40) === 0) : r.sitemapUrls) want(p, { sitemap: true });
+  for (const r of byRoute.values()) for (const p of r.sitemapUrls) want(p, { sitemap: true, route: r.route });
 }
-async function probe(p) {
+// The head of an HTML page, read as a stream and cut at </head> (or 256 KB): enough for robots and canonical.
+async function headOf(res) {
+  if (!/html/i.test(res.headers.get('content-type') || '') || !res.body) { res.body?.cancel().catch(() => {}); return ''; }
+  const rd = res.body.getReader(), dec = new TextDecoder(); let t = '';
+  try { while (t.length < 262144) { const { done, value } = await rd.read(); if (done) break; t += dec.decode(value, { stream: true }); if (/<\/head>/i.test(t)) break; } } catch {}
+  rd.cancel().catch(() => {});
+  return t.split(/<\/head>/i)[0];
+}
+const metaOf = (h) => {
+  const tags = h.match(/<(meta|link)\b[^>]*>/gi) || [];
+  const attr = (t, a) => (t.match(new RegExp(`\\b${a}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i')) || [])
+    .slice(2).find((x) => x !== undefined);
+  const robots = tags.filter((t) => /^<meta/i.test(t) && /^(robots|googlebot)$/i.test(attr(t, 'name') || '')).map((t) => attr(t, 'content') || '').join(', ');
+  const canon = tags.find((t) => /^<link/i.test(t) && /(^|\s)canonical(\s|$)/i.test(attr(t, 'rel') || ''));
+  return { robots: robots || undefined, canonical: canon ? attr(canon, 'href') : undefined };
+};
+async function probe(p, read) {
   const chain = []; let url = origin + p, res;
   for (let hop = 0; hop < 6; hop++) {
     const ctl = AbortSignal.timeout(10000);
-    res = await fetch(url, { ...fetchOpts, method: 'HEAD', redirect: 'manual', signal: ctl }).catch(() => null);
+    res = await fetch(url, { ...fetchOpts, method: read ? 'GET' : 'HEAD', redirect: 'manual', signal: ctl }).catch(() => null);
     if (res && res.status === 405) res = await fetch(url, { ...fetchOpts, redirect: 'manual', signal: AbortSignal.timeout(10000) }).catch(() => null);
     if (!res) res = await fetch(url, { ...fetchOpts, redirect: 'manual', signal: AbortSignal.timeout(25000) }).catch(() => null); // slow first render: one patient retry
     if (!res) return { status: 0, chain };
-    if (res.status >= 300 && res.status < 400 && res.headers.get('location')) { chain.push(url); url = new URL(res.headers.get('location'), url).href; continue; }
+    if (res.status >= 300 && res.status < 400 && res.headers.get('location')) { res.body?.cancel().catch(() => {}); chain.push(url); url = new URL(res.headers.get('location'), url).href; continue; }
     break;
   }
-  return { status: res.status, chain, final: url, xRobots: res.headers.get('x-robots-tag') };
+  const out = { status: res.status, chain, final: url, xRobots: res.headers.get('x-robots-tag') };
+  if (read && res.status === 200) Object.assign(out, metaOf(await headOf(res).catch(() => '')));
+  else res.body?.cancel().catch(() => {});
+  return out;
 }
 const checked = {};
 const tProbe = Date.now();
-{ const list = [...toCheck.keys()].slice(0, 3000); let k = 0;
-  await Promise.all(Array.from({ length: 16 }, async () => { while (k < list.length) { const p = list[k++]; const c = toCheck.get(p); checked[p] = { ...(await probe(p)), fromSitemap: c.fromSitemap, from: [...c.from].slice(0, 20) }; } })); }
+{ const list = [...toCheck.keys()].slice(0, 6000); let k = 0;
+  if (toCheck.size > list.length) console.log(`Indexing check: ${toCheck.size} URLs, the first ${list.length} were checked.`);
+  await Promise.all(Array.from({ length: 16 }, async () => { while (k < list.length) { const p = list[k++]; const c = toCheck.get(p); checked[p] = { ...(await probe(p, c.fromSitemap)), fromSitemap: c.fromSitemap, route: c.route, from: [...c.from].slice(0, 20) }; } })); }
 
 // Share previews: each Open Graph / X image is fetched once, reading only its first bytes for the dimensions.
 function imageSize(b) {
