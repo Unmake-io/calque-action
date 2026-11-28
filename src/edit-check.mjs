@@ -17,14 +17,15 @@ export function measureEdits(items) {
     // The agent's change may move the element (a wrapper added, siblings reordered): find it again by tag and text.
     if (!els.length && it.text) {
       const want = [norm(it.changes.text?.to), norm(it.text)].filter(Boolean).map((t) => t.slice(0, 40));
-      els = q(it.tag).filter((e) => want.some((t) => norm(e.textContent).startsWith(t))).slice(0, it.scope === 'all' ? 999 : 1);
+      els = q(it.tag).filter((e) => want.some((t) => norm(e.textContent).includes(t))).slice(0, it.scope === 'all' ? 999 : 1);
     }
     const props = {};
     for (const [p, c] of Object.entries(it.changes || {})) {
       if (p === 'display') { props[p] = !els.length || els.every((e) => !e.getClientRects().length || getComputedStyle(e).display === 'none' || getComputedStyle(e).visibility === 'hidden') ? 'done' : 'not'; continue; }
       if (!els.length) { props[p] = 'not'; continue; }
       let ok;
-      if (p === 'text') ok = els.map((e) => norm(e.textContent) === norm(c.to));
+      // an element holding only text, or its one run of text beside an icon or a nested element
+      if (p === 'text') ok = els.map((e) => norm(e.textContent) === norm(c.to) || norm([...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.nodeValue).join(' ')) === norm(c.to));
       else {
         const keys = sides[p] || [p];
         ok = els.map((e) => { const cs = getComputedStyle(e); return keys.every((k) => { const want = computed(k, c.to); return want && cs.getPropertyValue(k) === want; }); });
