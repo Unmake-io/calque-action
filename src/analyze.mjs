@@ -86,6 +86,7 @@ for (const p of pages) {
   if (p.title) (byTitle[p.title] ||= []).push(p.path);
   if (p.description) (byDesc[p.description] ||= []).push(p.path);
 }
+const perPageStart = issues.length;
 for (const p of pages) {
   if (p.signedIn) continue; // product pages: no SEO, sitemap or sharing rules, only accessibility, design and performance
   const file = routeInfo.get(p.route)?.file;
@@ -102,6 +103,20 @@ for (const p of pages) {
   if (!p.inSitemap && !noindex && raw.site?.sitemapFound !== false) add({ kind: 'Indexing', severity: 'medium', title: 'Indexable page missing from the sitemap', pages: [p.path], file: sitemapFile, expected: 'Listed in the sitemap, or marked noindex' });
   // Orphans need the whole link graph: only judged on full scans.
   if (!raw.partial && !p.route.includes('[') && !(inbound.get(p.path)?.size) ) add({ kind: 'Structure', severity: noindex ? 'low' : 'medium', title: 'Orphan page: no internal links', detail: 'None of the scanned pages link to it. Visitors only find it if they know the URL.', pages: [p.path], file, expected: 'At least one link from the nav, the footer or a related page' });
+}
+// The same per-page finding on 3 pages or more usually has one cause (a layout, a shared metadata helper): one issue.
+{
+  const GROUP = /^(No canonical tag|Missing meta description|Indexable page missing from the sitemap|\d+ H1 headings on the page)$/;
+  const mine = issues.splice(perPageStart), byT = new Map();
+  for (const i of mine) { if (GROUP.test(i.title)) { if (!byT.has(i.title)) byT.set(i.title, []); byT.get(i.title).push(i); } }
+  for (const i of mine) {
+    const g = byT.get(i.title);
+    if (!g || g.length < 3) { issues.push(i); continue; }
+    if (g[0] !== i) continue;
+    const files = [...new Set(g.map((x) => x.file).filter(Boolean))];
+    const layout = ['app/layout.tsx', 'app/layout.jsx', 'src/app/layout.tsx', 'src/layouts/Layout.astro', 'src/routes/+layout.svelte', 'app.vue', 'layouts/default.vue'].map(inRoot).find((f) => fs.existsSync(path.join(repo, f)));
+    issues.push({ ...i, title: `${i.title} on ${g.length} pages`, pages: g.flatMap((x) => x.pages), detail: `${g.length} pages share this. It is usually set in one place for every page${layout ? ` (${layout})` : ''}, with a page-level value where needed.`, file: i.file === sitemapFile ? sitemapFile : layout || files[0], files: files.slice(0, 20) });
+  }
 }
 if (!raw.partial) for (const [t, ps] of Object.entries(byTitle)) if (ps.length > 1) add({ kind: 'SEO', severity: 'high', title: 'Duplicate title across pages', detail: `"${t}"`, pages: ps, expected: 'A unique title per page' });
 if (!raw.partial) for (const [d, ps] of Object.entries(byDesc)) if (ps.length > 1) add({ kind: 'SEO', severity: 'medium', title: `Same meta description on ${ps.length} pages`, detail: `"${d.slice(0, 120)}…"`, pages: ps, expected: 'A description specific to each page' });

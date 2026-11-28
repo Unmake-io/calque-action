@@ -290,9 +290,15 @@ async function worker(list = queue, ctx = browser, cookies = null) {
             const firstLine = (t) => (t || '').split('\n').map((x) => x.trim()).find(Boolean) || '';
             // in a comparison table the plan is the header cell holding the price, not the card around the table
             const cell = el.closest('th, td, [role="columnheader"], [role="cell"]');
-            const head = (cell && firstLine((cell.innerText || '').replace(PRICE, '')).replace(/\/\s*\w+|[\d$€£.,]/g, '').trim().slice(0, 30))
-              || [...card.querySelectorAll('h1, h2, h3, h4, h5, [class*="title" i], [class*="name" i], strong, b')].map((h) => firstLine(h.innerText))
-                .find((t) => t && t.length <= 30 && !/\d/.test(t) && !PRICE.test(t));
+            // the plan's name: the nearest heading-like text going up from the price, so a section title above
+            // several cards ("Simple pricing") is never taken for a plan
+            // a heading's own text, so a badge inside it ("Pro  Popular") is not part of the name
+            const own = (h) => { const t = [...h.childNodes].filter((c) => c.nodeType === 3).map((c) => c.textContent).join(' ').replace(/\s+/g, ' ').trim(); return t || firstLine(h.innerText); };
+            const nameIn = (box) => [...box.querySelectorAll('h1, h2, h3, h4, h5, [class*="title" i], [class*="name" i], strong, b')].map(own)
+              .find((t) => t && t.length <= 30 && !/\d/.test(t) && !PRICE.test(t));
+            let named = null;
+            for (let box = el.parentElement, i = 0; box && box !== card.parentElement && i < 7 && !named; box = box.parentElement, i++) named = nameIn(box);
+            const head = (cell && firstLine((cell.innerText || '').replace(PRICE, '')).replace(/\/\s*\w+|[\d$€£.,]/g, '').trim().slice(0, 30)) || named;
             const near = (el.parentElement?.innerText || '') + ' ' + (el.nextElementSibling?.innerText || '');
             const period = /\b(year|yr|annual|annually|an|année|annuel)\b/i.test(near) ? 'year' : /\b(month|mo|mois|mensuel)\b/i.test(near) ? 'month' : /billed (annually|yearly)|facturé annuellement/i.test(ctx) ? 'year' : '';
             prices.push({ plan: head || '', amount, cur, period, sel: sel(el) });
