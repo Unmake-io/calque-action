@@ -65,9 +65,15 @@ runs:
     - uses: actions/setup-node@v4
       with:
         node-version: 22
+    # The scanner's packages (puppeteer-core, axe-core) come from the npm cache after the first run.
+    - name: Cache the scanner's packages
+      uses: actions/cache@v4
+      with:
+        path: ~/.npm
+        key: calque-npm-${{ runner.os }}-v1 # hashFiles cannot read the action's own folder; bump v1 when dependencies change
     - name: Install the scanner
       shell: bash
-      run: npm ci --prefix "${{ github.action_path }}" --omit=dev --no-audit --no-fund
+      run: npm ci --prefix "${{ github.action_path }}" --omit=dev --no-audit --no-fund --prefer-offline
     - name: Scan the site
       shell: bash
       env:

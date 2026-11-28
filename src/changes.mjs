@@ -12,10 +12,13 @@ const multiset = (arr) => arr.slice().sort().join('\n');
 // Block files start with a version marker when the way blocks are hashed changes (v2: asset URLs without Vercel's
 // deployment id). Blocks hashed differently cannot be compared: that scan becomes the new baseline, with no change.
 export const BLOCKS_VERSION = 'v2';
+// Files are either an array (v1, or ['v2', ...blocks]) or an object { v, blocks, fp, at, result }.
+const asArray = (f) => (f && !Array.isArray(f) && Array.isArray(f.blocks) ? [f.v || 'v2', ...f.blocks] : f);
 const versionOf = (arr) => (typeof arr[0] === 'string' ? arr[0] : 'v1');
 const body = (arr) => (typeof arr[0] === 'string' ? arr.slice(1) : arr);
 
-export function diffBlocks(prevAll, nextAll) {
+export function diffBlocks(prevFile, nextFile) {
+  const prevAll = asArray(prevFile), nextAll = asArray(nextFile);
   if (!Array.isArray(prevAll) || !Array.isArray(nextAll)) return null;
   if (versionOf(prevAll) !== versionOf(nextAll)) return null;
   const prev = body(prevAll), next = body(nextAll);

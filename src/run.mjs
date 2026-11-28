@@ -98,7 +98,16 @@ console.log(only ? `Calque: incremental scan of ${only.size} route(s): ${[...onl
 
 fs.mkdirSync(out, { recursive: true });
 if (!process.env.PAGEWISE_ENVIRONMENT) process.env.PAGEWISE_ENVIRONMENT = kind === 'review' ? 'Preview' : 'Production';
-const env = { ...process.env, PAGEWISE_KIND: kind, PAGEWISE_PRODUCTION_URL: prodSite, ...(only ? { PAGEWISE_ONLY: [...only].join(',') } : {}) };
+// The previous production captures: pages whose HTML has not changed keep their results (see scan.mjs). A review
+// compares its preview with production, so a preview page identical to production reuses production's result too.
+const prevFile = path.join(out, 'prev-captures.json');
+if (process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TOKEN && mode !== 'full') {
+  const st = await fetch(process.env.PAGEWISE_API_URL.replace(/\/$/, '') + '/api/state', { headers: { authorization: 'Bearer ' + process.env.PAGEWISE_TOKEN } }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const prev = {};
+  for (const [p, d] of Object.entries(st?.pages || {})) { if (d.signedIn || !d.capture) continue; try { const c = JSON.parse(d.capture); if (c.fp && c.blocks) prev[p] = c; } catch {} }
+  fs.writeFileSync(prevFile, JSON.stringify(prev));
+}
+const env = { ...process.env, PAGEWISE_KIND: kind, PAGEWISE_PRODUCTION_URL: prodSite, PAGEWISE_PREV: fs.existsSync(prevFile) ? prevFile : '', ...(only ? { PAGEWISE_ONLY: [...only].join(',') } : {}) };
 execFileSync(process.execPath, [path.join(here, 'scan.mjs'), repo, site, out], { stdio: 'inherit', env });
 execFileSync(process.execPath, [path.join(here, 'analyze.mjs'), repo, out], { stdio: 'inherit', env });
 
@@ -145,8 +154,17 @@ async function upload(data, meta, only) {
     catch (e) { console.warn('Calque: stylesheet upload failed', hash, String(e.message || e)); }
   });
   const captures = {};
+  // Pages reused from the previous scan keep its capture as is; the others record their fingerprint and render time.
+  const rawPages = (() => { try { return JSON.parse(fs.readFileSync(path.join(out, 'raw.json'), 'utf8')).pages || []; } catch { return []; } })();
+  const scanInfo = new Map(rawPages.map((r) => [r.path, r]));
+  const renderedAt = new Date().toISOString();
+  let reusedCount = 0;
+  for (const [pagePath, r] of scanInfo) if (r.reused && data.pages[pagePath]) { captures[pagePath] = r.reused; reusedCount++; }
   await pool(Object.entries(uploads || {}), async ([pagePath, u]) => {
+    if (captures[pagePath]) return; // reused
     const id = data.pages[pagePath].id, c = {};
+    const info = scanInfo.get(pagePath);
+    if (info?.fp) { c.fp = info.fp; c.at = renderedAt; }
     try {
       if (u.html) {
         const f = path.join(out, 'snapshots', id + '.html');
@@ -162,6 +180,7 @@ async function upload(data, meta, only) {
     } catch (e) { console.warn('Calque: upload failed for', pagePath, String(e.message || e)); }
     if (c.html || c.image) captures[pagePath] = c;
   });
+  if (reusedCount) console.log(`Calque: ${reusedCount} unchanged page(s) kept their previous results.`);
   // Pages that changed since the previous scan, with the parts that changed (before and after snapshots).
   const { diffBlocks, blocksOf } = await import('./changes.mjs');
   const changes = [];
