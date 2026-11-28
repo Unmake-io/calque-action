@@ -112,6 +112,7 @@ for (const u of sitemap) {
 // 3. Pick pages to scan
 const queue = []; queue.next = 0;
 for (const r of byRoute.values()) {
+  if (process.env.CALQUE_PRODUCT_ONLY) break; // Scan now: product pages only, found after the sign-in below
   if (ONLY && !ONLY.has(r.route)) continue;
   if (!r.dynamic) queue.push({ route: r.route, path: r.route, inSitemap: r.sitemapUrls.includes(r.route) });
   else r.sitemapUrls.slice(0, SAMPLES_PER_DYNAMIC).forEach((p, k) => queue.push({ route: r.route, path: p, inSitemap: true, sameTemplate: k > 0 }));
@@ -494,7 +495,7 @@ if (LOGIN_URL && EMAIL && PASSWORD && !onProduction && (!ONLY || process.env.CAL
       const list = found; list.next = 0;
       signedIn.pages = found.length;
       console.log(`Calque: signed in as the test account, ${found.length} signed-in page(s) to scan across ${perRoute.size} route(s).`);
-      await Promise.all(Array.from({ length: Math.min(3, CONCURRENCY) }, () => worker(list, ctx, cookies)));
+      await Promise.all(Array.from({ length: Math.min(process.env.CALQUE_PRODUCT_ONLY ? 6 : 3, CONCURRENCY) }, () => worker(list, ctx, cookies)));
     } catch (e) { signedIn.error = 'Could not sign in: ' + String(e.message || e).slice(0, 200); console.log('Calque: ' + signedIn.error); }
     await ctx.close().catch(() => {});
   }

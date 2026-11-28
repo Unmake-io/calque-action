@@ -125,6 +125,19 @@ function changedRoutes() {
 }
 
 let only = null;
+// The staging branch is a full environment in Calque: its own project, fed by each review of that branch with a token
+// the parent's CI token gets from Calque. Its first review scans every page.
+let stagingToken = null, stagingFirst = false;
+if (kind === 'review' && process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TOKEN && branch) {
+  const api = process.env.PAGEWISE_API_URL.replace(/\/$/, '');
+  const r = await fetch(api + '/api/staging-token', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + process.env.PAGEWISE_TOKEN }, body: JSON.stringify({ branch, site }) }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+  if (r?.token) {
+    stagingToken = r.token; console.log('::add-mask::' + stagingToken);
+    const st = await fetch(api + '/api/state', { headers: { authorization: 'Bearer ' + stagingToken } }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+    stagingFirst = !!st && !st.scannedAt;
+    console.log(`Calque: ${branch} is the staging environment${stagingFirst ? ', first scan: every page' : ''}.`);
+  }
+}
 // No production scan yet (a new install): the first one is always full, whatever the commit touched.
 let firstScan = false;
 if (kind === 'production' && mode !== 'full' && process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TOKEN) {
@@ -139,7 +152,9 @@ if (kind === 'review' && process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TO
   signinPending = !!r?.pending;
   if (signinPending) { process.env.CALQUE_SIGNIN_FIRST = '1'; console.log('Calque: test account not tried yet, signing in on this review.'); }
 }
-if (mode !== 'full' && !firstScan) {
+// mode "product" (Scan now in Calque, after saving a test account): only the pages behind the sign-in, on a preview.
+if (mode === 'product') { process.env.CALQUE_PRODUCT_ONLY = '1'; process.env.CALQUE_SIGNIN_FIRST = '1'; only = new Set(); console.log('Calque: product pages only (signed in).'); }
+if (mode !== 'full' && mode !== 'product' && !firstScan && !stagingFirst) {
   const c = changedRoutes();
   if (c && c.size === 0 && mode === 'auto' && !signinPending) { console.log(kind === 'review' ? 'Calque: this branch changes nothing on the site, skipping the review.' : 'Calque: nothing on the site changed in this commit, skipping.'); process.exit(0); }
   if (c && c.size) only = c;
@@ -161,8 +176,10 @@ if (process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TOKEN && mode !== 'full
 // Visual edits the user sent from Calque and that are not done yet: the scan measures their elements (edit-check.mjs).
 const editsFile = path.join(out, 'edits.json');
 if (process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TOKEN) {
-  const ed = await fetch(process.env.PAGEWISE_API_URL.replace(/\/$/, '') + '/api/edits', { headers: { authorization: 'Bearer ' + process.env.PAGEWISE_TOKEN } }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-  if (ed?.edits?.length) { fs.writeFileSync(editsFile, JSON.stringify(ed.edits)); console.log(`Calque: checking ${ed.edits.length} set(s) of visual edits.`); }
+  const get = (tok, env) => fetch(process.env.PAGEWISE_API_URL.replace(/\/$/, '') + '/api/edits', { headers: { authorization: 'Bearer ' + tok } }).then((r) => (r.ok ? r.json() : null)).then((d) => (d?.edits || []).map((e) => ({ ...e, env }))).catch(() => []);
+  // edits made on production's snapshots, and (on the staging branch) those made on staging's
+  const all = [...await get(process.env.PAGEWISE_TOKEN, 'production'), ...(stagingToken ? await get(stagingToken, 'staging') : [])];
+  if (all.length) { fs.writeFileSync(editsFile, JSON.stringify(all)); console.log(`Calque: checking ${all.length} set(s) of visual edits.`); }
 }
 const env = { ...process.env, PAGEWISE_EDITS: fs.existsSync(editsFile) ? editsFile : '', PAGEWISE_KIND: kind, PAGEWISE_PRODUCTION_URL: prodSite, PAGEWISE_PREV: fs.existsSync(prevFile) ? prevFile : '', ...(only ? { PAGEWISE_ONLY: [...only].join(',') } : {}) };
 execFileSync(process.execPath, [path.join(here, 'scan.mjs'), repo, site, out], { stdio: 'inherit', env });
@@ -182,12 +199,16 @@ async function reportEdits() {
   const { verdictOf } = await import('./edit-check.mjs');
   const pages = (() => { try { return JSON.parse(fs.readFileSync(path.join(out, 'raw.json'), 'utf8')).pages || []; } catch { return []; } })();
   const branch = process.env.CALQUE_BRANCH || process.env.GITHUB_HEAD_REF || null;
-  const checks = pages.flatMap((p) => p.editCheck || []).map((c) => ({ id: c.id, items: c.items, verdict: verdictOf(c.items), branch, sha: process.env.GITHUB_SHA || null, site, environment: process.env.PAGEWISE_ENVIRONMENT || null })).filter((c) => c.verdict !== 'none');
+  const envOf = new Map((() => { try { return JSON.parse(fs.readFileSync(editsFile, 'utf8')); } catch { return []; } })().map((e) => [e.id, e.env]));
+  const checks = pages.flatMap((p) => p.editCheck || []).map((c) => ({ id: c.id, items: c.items, verdict: verdictOf(c.items), branch, sha: process.env.GITHUB_SHA || null, site, environment: process.env.PAGEWISE_ENVIRONMENT || null, env: envOf.get(c.id) })).filter((c) => c.verdict !== 'none');
   if (!checks.length) return;
   const line = checks.map((c) => `${c.verdict === 'done' ? 'done' : c.verdict === 'partial' ? 'partly done' : 'not done yet'}`).join(', ');
   console.log(`Calque: visual edits: ${line}`);
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\nVisual edits from Calque: ${line}\n`);
-  await fetch(process.env.PAGEWISE_API_URL.replace(/\/$/, '') + '/api/edits', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + process.env.PAGEWISE_TOKEN }, body: JSON.stringify({ checks }) }).catch(() => {});
+  // each check goes back with the token of the project the edit belongs to
+  for (const [tok, list] of [[process.env.PAGEWISE_TOKEN, checks.filter((c) => c.env !== 'staging')], [stagingToken, checks.filter((c) => c.env === 'staging')]]) {
+    if (tok && list.length) await fetch(process.env.PAGEWISE_API_URL.replace(/\/$/, '') + '/api/edits', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + tok }, body: JSON.stringify({ checks: list.map(({ env, ...c }) => c) }) }).catch(() => {});
+  }
 }
 
 // A preview is never stored as the project's state: it is compared with production and reported on the pull request.
@@ -199,6 +220,12 @@ if (kind === 'review') {
   } catch {}
   const { review } = await import('./review.mjs');
   await review({ data, site, prodSite, only, repo, out, event });
+  // The staging branch: everything this review scanned is stored in the staging environment (its own project).
+  if (stagingToken) {
+    const ok = await upload(data, { ...meta, environment: 'Staging', partial: !!only, routes: only ? [...only] : null }, only, stagingToken);
+    console.log(ok ? 'Calque: staging environment updated.' : 'Calque: could not update the staging environment.');
+    process.exit(0);
+  }
   // Signed-in pages exist only on previews: they are kept in Calque as their own pages, apart from production's.
   const signed = Object.entries(data.pages).filter(([, p]) => p.signedIn);
   if (signed.length && process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TOKEN) {
@@ -213,9 +240,9 @@ const API_SET = process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TOKEN;
 if (API_SET && !(await upload(data, meta, only))) process.exit(1);
 
 // Sends a scan to Calque: report, snapshots, block hashes, and the pages that changed since the previous scan.
-async function upload(data, meta, only) {
+async function upload(data, meta, only, token = process.env.PAGEWISE_TOKEN) {
   const api = process.env.PAGEWISE_API_URL.replace(/\/$/, '');
-  const auth = { authorization: 'Bearer ' + process.env.PAGEWISE_TOKEN };
+  const auth = { authorization: 'Bearer ' + token };
   // What production looked like before this deployment: used to record which pages changed.
   const before = await fetch(api + '/api/state', { headers: auth }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   const res = await fetch(api + '/api/scans', { method: 'POST', headers: { 'content-type': 'application/json', ...auth }, body: JSON.stringify({ meta, data }) });
