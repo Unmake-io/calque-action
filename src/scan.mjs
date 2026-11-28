@@ -366,7 +366,14 @@ async function worker(list = queue, ctx = browser, cookies = null) {
       // one only; every other rule still runs on each page, since content (links, tables, code blocks) differs.
       await page.addScriptTag({ content: axeSource });
       const axe = await page.evaluate(async (same) => {
+        // Settle finite animations first, so text is measured in its resting state, not halfway through a fade-in.
+        try { for (const an of document.getAnimations()) { const t = an.effect?.getComputedTiming?.(); if (t && Number.isFinite(t.endTime)) an.finish(); } } catch {}
         const r = await window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa'] }, rules: same ? { 'color-contrast': { enabled: false } } : {}, resultTypes: ['violations'] });
+        // Text that is part of a picture is exempt from contrast (WCAG 1.4.3 "incidental"): inside aria-hidden or inert
+        // content, or blurred on purpose (a CSS blur on it or an ancestor), as in illustrations behind an animation.
+        const decorative = (el) => { for (let n = el; n && n.nodeType === 1; n = n.parentElement) { if (n.getAttribute('aria-hidden') === 'true' || n.hasAttribute('inert')) return true; const f = getComputedStyle(n).filter; if (f && /blur\(\s*[1-9]/.test(f)) return true; } return false; };
+        for (const v of r.violations) if (v.id === 'color-contrast') v.nodes = v.nodes.filter((n) => { let el = null; try { el = document.querySelector(n.target.join(' ')); } catch {} return !el || !decorative(el); });
+        r.violations = r.violations.filter((v) => v.nodes.length);
         return r.violations.map((v) => ({ id: v.id, impact: v.impact, help: v.help, count: v.nodes.length, targets: v.nodes.slice(0, 3).map((n) => n.target.join(' ')), nodes: v.nodes.slice(0, 8).map((n) => ({ t: n.target.join(' '), s: (n.failureSummary || '').split('\n').slice(0, 2).join(' ') })), sample: v.nodes[0]?.failureSummary?.split('\n').slice(0, 2).join(' ') }));
       }, !!q.sameTemplate);
       t.axe = Date.now() - t0 - t.load - t.read;

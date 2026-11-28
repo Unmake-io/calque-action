@@ -368,7 +368,7 @@ for (const [src, ps] of blockers) add({ kind: 'Performance', severity: 'medium',
 const total = (p) => Object.values(p.perf.bytes).reduce((a, b) => a + b, 0);
 const heavyPages = live.filter((p) => total(p) > 2.5 * 1024 * 1024);
 if (heavyPages.length) add({ kind: 'Performance', severity: 'medium', title: `${pl(heavyPages.length, 'page')} weigh more than 2.5 MB`, detail: heavyPages.slice(0, 6).map((p) => `${p.path} ${kb(total(p))} KB`).join(' · '), pages: heavyPages.map((p) => p.path), expected: 'Under 2.5 MB per page (images, scripts and fonts included)', rule: 'page-weight' });
-const jsPages = live.filter((p) => p.perf.bytes.script > 500 * 1024);
+const jsPages = live.filter((p) => !p.signedIn && p.perf.bytes.script > 500 * 1024); // an app behind a sign-in is expected to ship more script
 if (jsPages.length) add({ kind: 'Performance', severity: 'medium', title: `${pl(jsPages.length, 'page')} load more than 500 KB of JavaScript`, detail: jsPages.slice(0, 6).map((p) => `${p.path} ${kb(p.perf.bytes.script)} KB`).join(' · '), pages: jsPages.map((p) => p.path), expected: 'Under 500 KB of JavaScript: split heavy components, load them on demand', rule: 'js-weight' });
 const shiftsBy = new Map();
 for (const p of live) if (p.perf.cls > 0.1) { const top = Object.entries(p.perf.shifts || {}).sort((a, b) => b[1] - a[1])[0]?.[0] || 'page'; if (!shiftsBy.has(top)) shiftsBy.set(top, { pages: [], max: 0 }); const g = shiftsBy.get(top); g.pages.push(p.path); g.max = Math.max(g.max, p.perf.cls); }
@@ -379,14 +379,14 @@ if (slow.length) add({ kind: 'Performance', severity: 'low', title: `Main conten
 // ---------- Agents: can an AI agent read and use the site? ----------
 if (raw.site?.aiBlocked?.length) add({ kind: 'Agents', severity: 'high', title: `AI crawlers blocked in robots.txt: ${raw.site.aiBlocked.join(', ')}`, detail: 'These agents cannot read the site, so assistants will not cite or recommend it.', pages: ['/'], hints: grep('robots').filter((x) => /robots/.test(x.file)).slice(0, 1), expected: 'Allow the AI crawlers you want to be found by', rule: 'ai-blocked' });
 if (raw.site && !raw.site.llmsTxt && !raw.partial) add({ kind: 'Agents', severity: 'low', title: 'No llms.txt', detail: 'A short index of the site for language models: what it is, its key pages.', pages: ['/'], expected: '/llms.txt listing the main pages with one line each', rule: 'llms-txt' });
-const jsOnly = live.filter((p) => p.agents && p.agents.renderedText > 500 && (p.agents.rawText || 0) < p.agents.renderedText * 0.5);
+const jsOnly = live.filter((p) => !p.signedIn && p.agents && p.agents.renderedText > 500 && (p.agents.rawText || 0) < p.agents.renderedText * 0.5);
 if (jsOnly.length) add({ kind: 'Agents', severity: 'high', title: `Content only visible with JavaScript on ${pl(jsOnly.length, 'page')}`, detail: jsOnly.slice(0, 5).map((p) => `${p.path}: ${Math.round(100 * (p.agents.rawText || 0) / p.agents.renderedText)}% of the text in the HTML`).join(' · ') + '. Agents and crawlers that do not run JavaScript see an almost empty page.', pages: jsOnly.map((p) => p.path), expected: 'Text rendered on the server (server components, static generation)', rule: 'js-only-content' });
 const fakes = new Map();
 for (const p of live) for (const [k, n] of Object.entries(p.agents?.fakeButtons || {})) { if (!fakes.has(k)) fakes.set(k, { pages: new Set(), n: 0 }); const g = fakes.get(k); g.pages.add(p.path); g.n += n; }
 for (const [k, g] of fakes) add({ kind: 'Agents', severity: 'medium', title: 'Clickable element that is not a button or a link', detail: `${k}: pointer cursor but no button, link or role, ${pl(g.n, 'time')}. Agents and keyboard users do not see it as something to click.`, pages: [...g.pages], selector: k, hints: hintsFor(k, null), expected: '<button> or <a href>, or role="button" with tabindex and keyboard support', rule: 'fake-button' });
 const badLd = live.filter((p) => (p.agents?.jsonld || []).some((x) => !x.ok));
 if (badLd.length) add({ kind: 'Agents', severity: 'high', title: 'Invalid structured data (JSON-LD)', detail: 'The JSON-LD block does not parse, so search engines and agents ignore it.', pages: badLd.map((p) => p.path), expected: 'Valid JSON in every application/ld+json script', rule: 'jsonld-invalid' });
-const noLd = live.filter((p) => !p.route.includes('[') && !(p.agents?.jsonld || []).length);
+const noLd = live.filter((p) => !p.signedIn && !p.route.includes('[') && !(p.agents?.jsonld || []).length);
 if (noLd.length && !raw.partial) add({ kind: 'Agents', severity: 'low', title: `No structured data on ${pl(noLd.length, 'page')}`, detail: 'Structured data tells agents what a page is (product, article, FAQ, organisation).', pages: noLd.map((p) => p.path), expected: 'A JSON-LD block describing the page (Organization, Product, Article, FAQPage…)', rule: 'jsonld-missing' });
 
 // fonts
