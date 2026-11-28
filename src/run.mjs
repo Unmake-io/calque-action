@@ -241,14 +241,51 @@ if (kind === 'review') {
 const API_SET = process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TOKEN;
 if (API_SET && !(await upload(data, meta, only))) process.exit(1);
 
+// Calque's database, reached directly when getcalque.com turns the runner away: public address and publishable key
+// (the same the browser uses); every function called checks the project's CI token.
+const SUPABASE_URL = process.env.CALQUE_SUPABASE_URL || 'https://gnjcjqvqpzkczzkxllip.supabase.co';
+const SUPABASE_KEY = process.env.CALQUE_SUPABASE_KEY || 'sb_publishable_bhyKAqfPKU6_HPpPXFSF6Q_Ux6ryqGP';
+async function direct(fn, body) {
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, { method: 'POST', headers: { apikey: SUPABASE_KEY, authorization: `Bearer ${SUPABASE_KEY}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error(`${fn}: ${r.status} ${(await r.text()).slice(0, 200)}`);
+  return r.json();
+}
+// The same report as /api/scans stores (web/app/api/scans/route.ts), issue fingerprints included (web/lib/fingerprint.ts).
+function fingerprint(i) {
+  const title = i.title.replace(/\d+(\.\d+)?/g, '#').replace(/# (\w+?)s\b/g, '# $1').replace(/\s*\(site \+ app\)/, '');
+  const scope = i.color || i.selector || (i.pages.length === 1 ? i.pages[0] : '');
+  return [i.kind, i.rule || '', scope, i.color ? '' : title].join('|');
+}
+async function saveDirect(data, meta, token) {
+  try {
+    const pages = Object.values(data.pages).map(({ issues, ...p }) => p);
+    const issues = data.issues.map((i) => ({ ...i, fingerprint: fingerprint(i) }));
+    const report = { site: data.site, repo: data.repo, scannedAt: data.scannedAt, stats: data.stats, tree: data.tree, privateRoutes: data.privateRoutes, designSystem: data.designSystem, designRules: data.designRules || null, agentReadiness: data.agentReadiness || null, fonts: data.fonts, navCount: data.navCount };
+    await direct('ingest_scan', { p_token: token, p_meta: meta || {}, p_report: report, p_pages: pages, p_issues: issues, p_scanned: Object.keys(data.pages) });
+    return true;
+  } catch (e) { console.warn('Calque: direct save failed', String(e.message || e)); return false; }
+}
+
 // Sends a scan to Calque: report, snapshots, block hashes, and the pages that changed since the previous scan.
 async function upload(data, meta, only, token = process.env.PAGEWISE_TOKEN) {
   const api = process.env.PAGEWISE_API_URL.replace(/\/$/, '');
   const auth = { authorization: 'Bearer ' + token };
   // What production looked like before this deployment: used to record which pages changed.
   const before = await fetch(api + '/api/state', { headers: auth }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-  const res = await fetch(api + '/api/scans', { method: 'POST', headers: { 'content-type': 'application/json', ...auth }, body: JSON.stringify({ meta, data }) });
-  if (!res.ok) { console.error('Calque: upload failed with status', res.status, await res.text()); return false; }
+  let res = null, why = '';
+  try { res = await fetch(api + '/api/scans', { method: 'POST', headers: { 'content-type': 'application/json', ...auth }, body: JSON.stringify({ meta, data }) }); }
+  catch (e) { why = e.cause?.code || e.message || 'connection failed'; }
+  if (!res || !res.ok) {
+    const html = res && /html/i.test(res.headers.get('content-type') || '');
+    if (res && !html) { const t = await res.text(); console.error('Calque: upload failed with status', res.status, t); if (res.status === 401 || res.status === 400) return false; why = `status ${res.status}: ${t.slice(0, 200)}`; }
+    else if (res) why = `status ${res.status} (challenge page)`;
+    // getcalque.com turned the upload away (traffic protection on GitHub runners): save the report straight into the
+    // database through Supabase, without page snapshots, and record the failure so the Calque team is told.
+    const ok = await saveDirect(data, meta, token);
+    await direct('report_upload_failure', { p_token: token, p_stage: 'scans', p_detail: why, p_fallback: ok }).catch(() => {});
+    console.log(ok ? 'Calque: getcalque.com refused the upload; the report was saved directly (no page snapshots this time).' : 'Calque: the upload failed and the report could not be saved.');
+    return ok;
+  }
   const { scanId, uploads, css } = await res.json();
   console.log('Calque: report stored (scan ' + scanId + '). Uploading snapshots…');
   // Snapshots and stylesheets go straight to storage with one-time tokens; Calque only records where they landed.

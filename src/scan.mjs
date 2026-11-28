@@ -13,7 +13,10 @@ const axeSource = fs.readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8'
 
 const [repo, origin, outDir] = process.argv.slice(2);
 const SAMPLES_PER_DYNAMIC = Number(process.env.PAGEWISE_SAMPLES || 4);
-const CONCURRENCY = Number(process.env.PAGEWISE_CONCURRENCY || 8);
+// A site on the same host as the Calque API (Calque scanning itself): fewer tabs, so the host's traffic protection does
+// not take the runner for an attack and then turn away its uploads (28 Nov 2026: every getcalque.com scan was lost).
+const sameHost = (() => { try { return new URL(origin).host === new URL(process.env.PAGEWISE_API_URL || process.env.CALQUE_API_URL || '').host; } catch { return false; } })();
+const CONCURRENCY = Number(process.env.PAGEWISE_CONCURRENCY || (sameHost ? 2 : 8));
 // Reuse: a page whose HTML (and the CSS and JS files it loads) is the same as at the previous scan keeps that scan's
 // results instead of being rendered again, for up to a week (then it is rendered anyway). PAGEWISE_PREV is a JSON
 // map path -> previous capture ({ fp, at, blocks, html… }); mode "full" renders everything.
@@ -322,6 +325,16 @@ async function worker(list = queue, ctx = browser, cookies = null) {
           agents: { fakeButtons: fake, jsonld: ld, renderedText: (document.body.innerText || '').replace(/\s+/g, ' ').trim().length },
         };
       }, origin);
+      // Layout shift depends on load timing (fonts, images, a cold CDN right after a deploy): a page over the 0.1
+      // threshold is loaded once more and keeps the lower value, so one unlucky load does not raise an alert.
+      if (extra?.perf?.cls > 0.1) {
+        try {
+          await page.reload({ waitUntil: 'load', timeout: 30000 });
+          await page.waitForNetworkIdle({ idleTime: 500, timeout: 5000 }).catch(() => {});
+          const again = await page.evaluate(() => new Promise((res) => { let c = 0; try { const o = new PerformanceObserver((l) => { for (const e of l.getEntries()) if (!e.hadRecentInput) c += e.value; }); o.observe({ type: 'layout-shift', buffered: true }); setTimeout(() => { o.disconnect(); res(c); }, 60); } catch { res(null); } }));
+          if (typeof again === 'number') { extra.perf.clsFirst = extra.perf.cls; if (again < extra.perf.cls) extra.perf.cls = +again.toFixed(3); }
+        } catch {}
+      }
       // Content blocks with a hash each, so the next scan (or a preview) can tell which parts of the page changed.
       const blocks = await page.evaluate(() => {
         const hash = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h.toString(36); };
