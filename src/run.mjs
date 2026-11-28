@@ -243,9 +243,10 @@ if (API_SET && !(await upload(data, meta, only))) process.exit(1);
 
 // Calque's database, reached directly when getcalque.com turns the runner away: public address and publishable key
 // (the same the browser uses); every function called checks the project's CI token.
-const SUPABASE_URL = process.env.CALQUE_SUPABASE_URL || 'https://gnjcjqvqpzkczzkxllip.supabase.co';
-const SUPABASE_KEY = process.env.CALQUE_SUPABASE_KEY || 'sb_publishable_bhyKAqfPKU6_HPpPXFSF6Q_Ux6ryqGP';
+// (Read inside the function: upload() runs from top-level code above these lines, before a const here would exist.)
 async function direct(fn, body) {
+  const SUPABASE_URL = process.env.CALQUE_SUPABASE_URL || 'https://gnjcjqvqpzkczzkxllip.supabase.co';
+  const SUPABASE_KEY = process.env.CALQUE_SUPABASE_KEY || 'sb_publishable_bhyKAqfPKU6_HPpPXFSF6Q_Ux6ryqGP';
   const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, { method: 'POST', headers: { apikey: SUPABASE_KEY, authorization: `Bearer ${SUPABASE_KEY}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
   if (!r.ok) throw new Error(`${fn}: ${r.status} ${(await r.text()).slice(0, 200)}`);
   return r.json();

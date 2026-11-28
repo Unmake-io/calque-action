@@ -81,8 +81,9 @@ const linkHints = (target) => grep(`href=[{"'\`]*${target.replace(/[.*+?^${}()|[
 
 // SEO + structure, per page
 const byTitle = {}, byDesc = {};
+const noindexPage = (p) => /noindex/i.test(p.robots || '') || (!REVIEW && /noindex/i.test(p.xRobots || ''));
 for (const p of pages) {
-  if (p.redirected || p.signedIn) continue;
+  if (p.redirected || p.signedIn || noindexPage(p)) continue;
   if (p.title) (byTitle[p.title] ||= []).push(p.path);
   if (p.description) (byDesc[p.description] ||= []).push(p.path);
 }
@@ -95,6 +96,9 @@ for (const p of pages) {
     continue;
   }
   const noindex = /noindex/i.test(p.robots || '') || (!REVIEW && /noindex/i.test(p.xRobots || ''));
+  // A noindex page (unsubscribe, a connect or welcome step, a page reached from an email) is not for search engines or
+  // visitors browsing the site: no description, title, H1, sitemap or orphan rules.
+  if (noindex) continue;
   if (!p.description) add({ kind: 'SEO', severity: 'high', title: 'Missing meta description', pages: [p.path], file, expected: 'A unique description of 70 to 160 characters' });
   else if (p.description.length < 70 || p.description.length > 165) add({ kind: 'SEO', severity: 'low', title: `Meta description is ${p.description.length} characters`, detail: `"${p.description}"`, pages: [p.path], file, expected: 'Between 70 and 160 characters' });
   if (p.title && p.title.length > 65) add({ kind: 'SEO', severity: 'low', title: `Title is ${p.title.length} characters, truncated in Google`, detail: `"${p.title}"`, pages: [p.path], file, expected: '65 characters max' });
@@ -216,7 +220,12 @@ if (insecure.size) add({ kind: 'Security', severity: 'high', title: `Insecure ht
 for (const f of S.exposed || []) add({ kind: 'Security', severity: 'high', title: `${f} is publicly readable`, detail: f.startsWith('/.env') ? 'It holds environment variables, often API keys and database passwords. Rotate every secret it contains.' : f.startsWith('/.git') ? 'The git repository can be downloaded, with its whole history.' : 'This file should never be served.', pages: ['/'], expected: `${f} answers 404: remove it from public/ or block it`, rule: 'exposed-file', selector: f });
 for (const a of S.adminLogin || []) add({ kind: 'Security', severity: 'low', title: `Admin login page reachable at ${a}`, detail: 'A public sign-in form on a predictable path draws password-guessing bots.', pages: ['/'], expected: 'Admin behind SSO or an allowlist, or on an unlisted path with rate limiting', rule: 'admin-path', selector: a });
 if (S.cors && S.cors.allowOrigin === 'https://calque-cors-check.example' && /true/i.test(S.cors.credentials || '')) add({ kind: 'Security', severity: 'high', title: 'CORS trusts any website, with credentials', detail: 'The site echoes back any Origin and allows credentials: another site can read signed-in visitors’ responses.', pages: ['/'], hints: secHint(/Access-Control-Allow-Origin|allowOrigin|cors/i), expected: 'Access-Control-Allow-Origin limited to your own domains', rule: 'cors' });
-else if (S.cors && S.cors.allowOrigin === '*') add({ kind: 'Security', severity: 'low', title: 'Pages allow cross-origin reads from any site', detail: 'Access-Control-Allow-Origin: * on HTML pages is rarely needed.', pages: ['/'], hints: secHint(/Access-Control-Allow-Origin/i), expected: 'No CORS header on pages, or your own domains only', rule: 'cors-wildcard' });
+else if (S.cors && S.cors.allowOrigin === '*') {
+  // Only a config line that sets this header on every page explains it; a rule scoped to other paths (an API, a registry)
+  // does not, and the host or its cache may add the header itself.
+  const h = secHint(/Access-Control-Allow-Origin/i).filter((x) => { const lines = fs.readFileSync(path.join(repo, x.file), 'utf8').split('\n').slice(Math.max(0, x.line - 8), x.line); const src = lines.reverse().map((l) => l.match(/source\s*:\s*['"]([^'"]+)['"]/)?.[1]).find(Boolean); return !src || /^\/(\(\.\*\)|:path\*|\*\*?)?$/.test(src) || src === '/(.*)'; });
+  add({ kind: 'Security', severity: 'low', title: 'Pages allow cross-origin reads from any site', detail: `Access-Control-Allow-Origin: * on HTML pages is rarely needed.${h.length ? '' : ' No rule in the site\'s config sets it on pages: the host or its cache adds it, so it is low risk on public pages.'}`, pages: ['/'], hints: h, expected: h.length ? 'No CORS header on pages, or your own domains only' : 'Nothing to change in the code; check the host settings if pages should not carry it', rule: 'cors-wildcard' });
+}
 if ((S.sourceMaps || []).length) add({ kind: 'Security', severity: 'low', title: 'Source maps are public', detail: `${S.sourceMaps[0]}${S.sourceMaps.length > 1 ? ` and ${S.sourceMaps.length - 1} more` : ''}. Anyone can read the original source code of the front end.`, pages: ['/'], hints: secHint(/productionBrowserSourceMaps|sourcemap/i), expected: 'productionBrowserSourceMaps off, or maps uploaded to your error tracker only', rule: 'source-maps' });
 const secretsBy = new Map();
 for (const x of S.secrets || []) { if (!secretsBy.has(x.type)) secretsBy.set(x.type, []); secretsBy.get(x.type).push(x); }
@@ -244,7 +253,7 @@ const shareOf = (p) => {
 const noImg = [], relImg = new Map(), broken = new Map(), small = new Map(), ratio = new Map(), heavy = new Map(), noCard = [], noOgText = [];
 const push = (m, k, v) => { if (!m.has(k)) m.set(k, []); m.get(k).push(v); };
 for (const p of live0) {
-  if (isNoindex(p) && !p.share?.ogImage) continue;
+  if (isNoindex(p)) continue; // not shared from search; a link to it from an email does not unfurl a preview that matters
   const sh = shareOf(p);
   if (!sh.imageRaw) noImg.push(p.path);
   else if (!sh.image) push(relImg, sh.imageRaw, p.path);
@@ -265,7 +274,7 @@ if (noImg.length) add({ kind: 'Sharing', severity: 'medium', title: `No share im
 for (const [u, ps] of relImg) add({ kind: 'Sharing', severity: 'high', title: `Share image URL is relative: ${u.slice(0, 60)}`, detail: 'Social networks need a full https:// URL: they ignore this image.', pages: ps, hints: grep('metadataBase').slice(0, 1), expected: 'An absolute URL (set metadataBase in the root layout)', rule: 'og-image-relative' });
 for (const [u, ps] of broken) add({ kind: 'Sharing', severity: 'high', title: `Share image does not load: ${nm(u)}`, detail: `${imgInfo[u]?.status || 'no answer'}${imgInfo[u]?.type ? ', ' + imgInfo[u].type : ''}. The preview falls back to no image.`, pages: ps, hints: fileHint(u), expected: 'The image answers 200 with an image content type', rule: 'og-image-broken', src: u });
 for (const [u, ps] of small) add({ kind: 'Sharing', severity: 'medium', title: `Share image too small: ${nm(u)} (${imgInfo[u].w}×${imgInfo[u].h})`, detail: 'X and LinkedIn show small images as a thumbnail, or not at all.', pages: ps, hints: fileHint(u), expected: '1200×630', rule: 'og-image-small', src: u });
-for (const [u, ps] of ratio) add({ kind: 'Sharing', severity: 'low', title: `Share image is not landscape 1.91:1: ${nm(u)} (${imgInfo[u].w}×${imgInfo[u].h})`, detail: 'X, LinkedIn and Slack crop it to 1.91:1.', pages: ps, hints: fileHint(u), expected: '1200×630', rule: 'og-image-ratio', src: u });
+for (const [u, ps] of ratio) add({ kind: 'Sharing', severity: 'low', title: `Share image is not landscape 1.91:1: ${nm(u)} (${imgInfo[u].w}×${imgInfo[u].h})`, detail: 'X, LinkedIn and Slack crop it to 1.91:1. When the image is a screenshot or capture that must stay whole, keep it on the page and give the share preview its own image instead.', pages: ps, hints: fileHint(u), expected: 'A share image of 1200×630 (generated, for example with an opengraph-image route), not a crop of the original', rule: 'og-image-ratio', src: u });
 for (const [u, ps] of heavy) add({ kind: 'Sharing', severity: 'medium', title: `Share image over 5 MB: ${nm(u)}`, detail: 'X and LinkedIn drop images this heavy.', pages: ps, hints: fileHint(u), expected: 'Under 1 MB', rule: 'og-image-heavy', src: u });
 if (noCard.length) add({ kind: 'Sharing', severity: 'medium', title: `No large card on X for ${pl(noCard.length, 'page')}`, detail: 'Without twitter:card = summary_large_image, X shows a small square thumbnail instead of the full image.', pages: noCard, hints: grep('twitter').slice(0, 1), expected: 'twitter:card set to summary_large_image', rule: 'twitter-card' });
 if (noOgText.length) add({ kind: 'Sharing', severity: 'low', title: `Share title or description missing on ${pl(noOgText.length, 'page')}`, detail: 'Networks fall back to the page title and description, or show nothing (LinkedIn).', pages: noOgText, file: noOgText.length === 1 ? pageFile(noOgText[0]) : undefined, expected: 'og:title and og:description on every page', rule: 'og-text' });
@@ -363,7 +372,9 @@ for (const grp of imgGroups(imgFindings.dims)) {
   for (const [src, im] of grp) add({ kind: 'Performance', severity: 'low', title: `Image without width and height: ${src.split('/').pop().slice(0, 60)}`, detail: 'The page shifts when it loads, which also disturbs agents clicking on the page.', pages: [...im.pages], selector: im.sel, hints: fileHint(src), expected: 'width and height attributes, or a CSS aspect-ratio', rule: 'image-dimensions', src });
 }
 const blockers = new Map();
-for (const p of live) for (const b of p.perf.blocking || []) { if (!blockers.has(b)) blockers.set(b, new Set()); blockers.get(b).add(p.path); }
+// Consent managers have to run before any other tag to hold it back: loading them async would defeat their purpose.
+const CONSENT = /privacyboard|cookiebot|consent\.cookiebot|onetrust|cookielaw|otSDKStub|didomi|axeptio|tarteaucitron|iubenda|usercentrics|cookieyes|osano|termly|klaro|quantcast|consentmanager|cookie-?script|complianz|sourcepoint|trustarc|cmp/i;
+for (const p of live) for (const b of p.perf.blocking || []) { if (CONSENT.test(b)) continue; if (!blockers.has(b)) blockers.set(b, new Set()); blockers.get(b).add(p.path); }
 for (const [src, ps] of blockers) add({ kind: 'Performance', severity: 'medium', title: `Render-blocking script: ${src.split('/').pop().slice(0, 50)}`, detail: 'Loaded in <head> without async or defer: the page waits for it before showing anything.', pages: [...ps], hints: fileHint(src), expected: 'async or defer, or next/script with strategy="afterInteractive"', rule: 'render-blocking', src });
 const total = (p) => Object.values(p.perf.bytes).reduce((a, b) => a + b, 0);
 const heavyPages = live.filter((p) => total(p) > 2.5 * 1024 * 1024);
@@ -386,7 +397,7 @@ for (const p of live) for (const [k, n] of Object.entries(p.agents?.fakeButtons 
 for (const [k, g] of fakes) add({ kind: 'Agents', severity: 'medium', title: 'Clickable element that is not a button or a link', detail: `${k}: pointer cursor but no button, link or role, ${pl(g.n, 'time')}. Agents and keyboard users do not see it as something to click.`, pages: [...g.pages], selector: k, hints: hintsFor(k, null), expected: '<button> or <a href>, or role="button" with tabindex and keyboard support', rule: 'fake-button' });
 const badLd = live.filter((p) => (p.agents?.jsonld || []).some((x) => !x.ok));
 if (badLd.length) add({ kind: 'Agents', severity: 'high', title: 'Invalid structured data (JSON-LD)', detail: 'The JSON-LD block does not parse, so search engines and agents ignore it.', pages: badLd.map((p) => p.path), expected: 'Valid JSON in every application/ld+json script', rule: 'jsonld-invalid' });
-const noLd = live.filter((p) => !p.signedIn && !p.route.includes('[') && !(p.agents?.jsonld || []).length);
+const noLd = live.filter((p) => !p.signedIn && !isNoindex(p) && !p.route.includes('[') && !(p.agents?.jsonld || []).length);
 if (noLd.length && !raw.partial) add({ kind: 'Agents', severity: 'low', title: `No structured data on ${pl(noLd.length, 'page')}`, detail: 'Structured data tells agents what a page is (product, article, FAQ, organisation).', pages: noLd.map((p) => p.path), expected: 'A JSON-LD block describing the page (Organization, Product, Article, FAQPage…)', rule: 'jsonld-missing' });
 
 // fonts
