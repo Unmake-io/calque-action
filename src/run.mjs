@@ -28,7 +28,8 @@ const evName = process.env.GITHUB_EVENT_NAME || '';
 function detectKind() {
   const k = process.env.PAGEWISE_KIND || 'auto';
   if (k !== 'auto') return k;
-  if (evName === 'deployment_status') return /^production$/i.test(event.deployment?.environment || '') ? 'production' : 'review';
+  // Vercel and Cloudflare say "Production", Netlify "Production: <site>"; previews are anything else.
+  if (evName === 'deployment_status') return /^production\b/i.test(event.deployment?.environment || '') || event.deployment?.production_environment === true ? 'production' : 'review';
   if (evName === 'status') return (event.branches || []).some((b) => b.name === event.repository?.default_branch) ? 'production' : 'review';
   if (evName === 'pull_request') return 'review';
   return 'production';
@@ -54,7 +55,28 @@ if (kind === 'review' && process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TO
   if (ctx?.bypass) { console.log('::add-mask::' + ctx.bypass); if (!process.env.VERCEL_BYPASS_SECRET) process.env.VERCEL_BYPASS_SECRET = ctx.bypass; }
 }
 const site = (kind === 'review' ? ((evName === 'deployment_status' ? previewUrl() : '') || ctx?.previewUrl || previewUrl() || '') : prodSite).replace(/\/$/, '');
-if (kind === 'review' && !site) { console.log('Calque: preview deployment, but no preview URL to scan. Connect Vercel in Calque, or set the preview-url input (for example https://myapp-git-{branch}-myteam.vercel.app). Skipping.'); process.exit(0); }
+// Previews need nothing to set up when the host sends its URL with the deployment and the preview is public. When one
+// of the two fails, Calque is told why, and suggests connecting the host (Vercel) only then.
+async function previewAccess(issue) {
+  if (!process.env.PAGEWISE_API_URL || !process.env.PAGEWISE_TOKEN) return;
+  await fetch(process.env.PAGEWISE_API_URL.replace(/\/$/, '') + '/api/preview-access', { method: 'POST', headers: { authorization: 'Bearer ' + process.env.PAGEWISE_TOKEN, 'content-type': 'application/json' }, body: JSON.stringify({ issue }), signal: AbortSignal.timeout(10000) }).catch(() => {});
+}
+if (kind === 'review' && !site) {
+  console.log('Calque: preview deployment, but no preview URL came with it. Connect Vercel in Calque, or set the preview-url input (for example https://myapp-git-{branch}-myteam.vercel.app). Skipping.');
+  await previewAccess({ code: 'no-url', host: event.deployment_status?.creator?.login || '' }); process.exit(0);
+}
+if (kind === 'review') {
+  const headers = { 'user-agent': 'CalqueBot/1.0 (+https://getcalque.com)', ...(process.env.VERCEL_BYPASS_SECRET ? { 'x-vercel-protection-bypass': process.env.VERCEL_BYPASS_SECRET } : {}) };
+  const r = await fetch(site + '/', { headers, redirect: 'manual', signal: AbortSignal.timeout(20000) }).catch(() => null);
+  // Vercel sign-in answers 401, or redirects to vercel.com/sso; other hosts' password protection answers 401 or 403.
+  const loc = r?.headers.get('location') || '';
+  if (r && (r.status === 401 || r.status === 403 || /vercel\.com\/(sso|login)/.test(loc))) {
+    const vercelHost = /\.vercel\.app$/.test(new URL(site).host) || /vercel/i.test(r.headers.get('server') || '') || /vercel\.com/.test(loc);
+    console.log(`Calque: the preview ${site} needs a sign-in (${r.status}). ` + (vercelHost ? 'Connect Vercel in Calque so reviews get past Vercel sign-in. ' : 'Make previews public, or give Calque a way in. ') + 'Skipping.');
+    await previewAccess({ code: 'protected', host: vercelHost ? 'vercel' : new URL(site).host, url: site }); process.exit(0);
+  }
+  await previewAccess(null);
+}
 const repo = path.resolve(process.env.PAGEWISE_REPO_DIR || process.env.GITHUB_WORKSPACE || '.');
 const out = path.resolve(process.env.PAGEWISE_OUT || 'calque-report');
 const mode = process.env.PAGEWISE_MODE || 'auto';
@@ -77,10 +99,12 @@ function changedRoutes() {
   catch { return null; }
   if (!files.length) return new Set();
   const routes = readRoutes(repo);
+  if (!routes.length) return null; // routes inferred from URLs: no file to match, scan everything
   const hit = new Set();
   for (const f of files) {
     if (/\.(md|test\.[jt]sx?)$/.test(f) || f.startsWith('.github/') || f.startsWith('supabase/')) continue;
-    const r = routes.find((x) => path.dirname(x.file) === path.dirname(f) && /\/page\.(tsx|ts|jsx|js|mdx)$|\/[^/]+\.(css|module\.css)$/.test('/' + f));
+    // A page's own file (or, in an App Router or SvelteKit folder, a page or CSS file beside it) only affects that route.
+    const r = routes.find((x) => x.file === f) || routes.find((x) => /\/(page\.[^/]+|\+page[^/]*)$/.test('/' + x.file) && path.dirname(x.file) === path.dirname(f) && /\/(page|\+page)[^/]*$|\/[^/]+\.(css|module\.css)$/.test('/' + f));
     if (!r) return null; // shared file: rescan everything
     hit.add(r.route);
   }

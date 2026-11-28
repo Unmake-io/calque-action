@@ -11,15 +11,36 @@ const pages = raw.pages.filter((p) => !p.error);
 const REVIEW = !!raw.review;
 const prodHost = (() => { try { return new URL(process.env.PAGEWISE_PRODUCTION_URL || raw.origin).host; } catch { return ''; } })();
 const isProd = !REVIEW && /^prod/i.test(process.env.PAGEWISE_ENVIRONMENT || 'production');
-const routeInfo = new Map([...(raw.privateRoutes || []).map((r) => [r.route, r]), ...raw.routes.map((r) => [r.route, r])]);
 
 // ---------- source hints (grep, no AI) ----------
+// Source folders and files of the usual frameworks (Next.js, Astro, SvelteKit, Nuxt, Remix, plain sites); build output
+// and dependencies are left out.
+const SRC_DIRS = ['app', 'src', 'components', 'lib', 'pages', 'layouts', 'styles', 'assets', 'content'].filter((d) => fs.existsSync(path.join(repo, d)));
+if (!SRC_DIRS.length) SRC_DIRS.push('.');
+const SRC_INCLUDE = ['css', 'scss', 'tsx', 'ts', 'jsx', 'js', 'mjs', 'astro', 'svelte', 'vue', 'html', 'md', 'mdx'].map((e) => `--include=*.${e}`);
+const SRC_EXCLUDE = ['node_modules', '.next', 'dist', 'build', 'out', '.svelte-kit', '.nuxt', '.output', '.astro', '.vercel', 'coverage'].map((d) => `--exclude-dir=${d}`);
+// Routes inferred from URLs have no file: a static page whose heading appears in exactly one source file gets that file.
+function fileOfText(text) {
+  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  if (t.length < 8) return '';
+  try {
+    const hits = execFileSync('grep', ['-rlF', ...SRC_INCLUDE, ...SRC_EXCLUDE, '-e', t.slice(0, 80), ...SRC_DIRS], { cwd: repo, encoding: 'utf8', maxBuffer: 1e7 }).split('\n').filter(Boolean).map((f) => f.replace(/^\.\//, ''));
+    return hits.length === 1 ? hits[0] : '';
+  } catch { return ''; }
+}
+for (const r of raw.routes) if (r.inferred && !r.dynamic) {
+  const pg = raw.pages.find((p) => p.route === r.route && !p.error);
+  const f = pg && (fileOfText((pg.h1 || [])[0]) || fileOfText(pg.title));
+  if (f) { r.file = f; r.fileFrom = 'text'; }
+}
+const routeInfo = new Map([...(raw.privateRoutes || []).map((r) => [r.route, r]), ...raw.routes.map((r) => [r.route, r])]);
+
 const grepCache = new Map();
 function grep(pattern) {
   if (grepCache.has(pattern)) return grepCache.get(pattern);
   let out = [];
   try {
-    out = execFileSync('grep', ['-rnE', '--include=*.css', '--include=*.tsx', '--include=*.ts', '-e', pattern, 'app', 'components', 'lib'], { cwd: repo, encoding: 'utf8', maxBuffer: 1e7 })
+    out = execFileSync('grep', ['-rnE', ...SRC_INCLUDE, ...SRC_EXCLUDE, '-e', pattern, ...SRC_DIRS], { cwd: repo, encoding: 'utf8', maxBuffer: 1e7 })
       .split('\n').filter(Boolean).slice(0, 3).map((l) => { const [f, n, ...rest] = l.split(':'); return { file: f, line: Number(n), code: rest.join(':').trim().slice(0, 140) }; });
   } catch { out = []; }
   grepCache.set(pattern, out);
@@ -52,8 +73,8 @@ let n = 0;
 const add = (o) => issues.push({ id: 'i' + (++n), ...o });
 const pl = (k, word) => `${k} ${word}${k === 1 ? '' : 's'}`;
 
-const sitemapFile = ['app/sitemap.ts', 'app/sitemap.js', 'app/sitemap.xml', 'public/sitemap.xml', 'src/app/sitemap.ts'].find((f) => fs.existsSync(path.join(repo, f))) || 'the sitemap';
-const robotsFile = ['app/robots.ts', 'app/robots.js', 'public/robots.txt', 'src/app/robots.ts'].find((f) => fs.existsSync(path.join(repo, f))) || 'robots.txt';
+const sitemapFile = ['app/sitemap.ts', 'app/sitemap.js', 'app/sitemap.xml', 'public/sitemap.xml', 'src/app/sitemap.ts', 'static/sitemap.xml', 'src/pages/sitemap.xml.ts', 'src/routes/sitemap.xml/+server.ts', 'astro.config.mjs', 'nuxt.config.ts'].find((f) => fs.existsSync(path.join(repo, f))) || 'the sitemap';
+const robotsFile = ['app/robots.ts', 'app/robots.js', 'public/robots.txt', 'src/app/robots.ts', 'static/robots.txt', 'src/pages/robots.txt.ts'].find((f) => fs.existsSync(path.join(repo, f))) || 'robots.txt';
 const linkHints = (target) => grep(`href=[{"'\`]*${target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["'\`#?]`).slice(0, 2);
 
 // SEO + structure, per page
@@ -67,7 +88,7 @@ for (const p of pages) {
   if (p.signedIn) continue; // product pages: no SEO, sitemap or sharing rules, only accessibility, design and performance
   const file = routeInfo.get(p.route)?.file;
   if (p.redirected) {
-    add({ kind: 'Structure', severity: 'medium', title: `Route ${p.path} redirects to ${p.finalPath}`, detail: `${file} exists but renders nothing: it only redirects. If that is intended, a redirect in next.config or vercel.json is clearer; otherwise the page is dead.`, pages: [p.path], file, expected: 'Redirect declared in config, or the file removed' });
+    add({ kind: 'Structure', severity: 'medium', title: `Route ${p.path} redirects to ${p.finalPath}`, detail: `${file} exists but renders nothing: it only redirects. If that is intended, a redirect in the site's config (next.config, vercel.json, netlify.toml, _redirects) is clearer; otherwise the page is dead.`, pages: [p.path], file, expected: 'Redirect declared in config, or the file removed' });
     continue;
   }
   const noindex = /noindex/i.test(p.robots || '') || (!REVIEW && /noindex/i.test(p.xRobots || ''));
@@ -141,7 +162,7 @@ for (const [h, ps] of canonOther) add({ kind: 'Indexing', severity: 'high', titl
 if (canonPage.length) add({ kind: 'Indexing', severity: 'low', title: `Canonical points to another page on ${pl(canonPage.length, 'page')}`, detail: canonPage.slice(0, 5).map(([a, b]) => `${a} → ${b}`).join(' · ') + '. Fine for duplicates, a mistake for real pages: they will not appear in search.', pages: canonPage.map(([a]) => a), expected: 'Each page canonical to itself unless it duplicates another', rule: 'canonical-other' });
 
 // ---------- Security: headers, transport, exposed files, secrets in client code, cookies before consent ----------
-const secHint = (re) => ['next.config.ts', 'next.config.js', 'next.config.mjs', 'vercel.json', 'middleware.ts', 'proxy.ts', 'src/middleware.ts'].filter((f) => fs.existsSync(path.join(repo, f))).map((f) => {
+const secHint = (re) => ['next.config.ts', 'next.config.js', 'next.config.mjs', 'vercel.json', 'middleware.ts', 'proxy.ts', 'src/middleware.ts', 'netlify.toml', 'public/_headers', '_headers', 'static/_headers', 'astro.config.mjs', 'svelte.config.js', 'src/hooks.server.ts', 'nuxt.config.ts'].filter((f) => fs.existsSync(path.join(repo, f))).map((f) => {
   const lines = fs.readFileSync(path.join(repo, f), 'utf8').split('\n'); const n = lines.findIndex((l) => re.test(l));
   return n >= 0 ? { file: f, line: n + 1, code: lines[n].trim().slice(0, 140) } : null;
 }).filter(Boolean).slice(0, 2);

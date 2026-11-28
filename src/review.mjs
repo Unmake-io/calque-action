@@ -38,8 +38,10 @@ export async function review({ data, site, prodSite, only, repo, out, event }) {
   // Pages: routes in this branch's code against the routes production had.
   let added = [], removed = [];
   const rows = [];
-  if (base) {
-    const now = readRoutes(repo).filter((r) => !r.isPrivate).map((r) => r.route);
+  const coded = readRoutes(repo);
+  // Routes inferred from URLs (no framework read) are not compared: the code says nothing about them.
+  if (base && coded.length) {
+    const now = coded.filter((r) => !r.isPrivate).map((r) => r.route);
     const was = new Set(base.routes || []);
     added = now.filter((r) => !was.has(r)); removed = [...was].filter((r) => !now.includes(r));
     if (added.length || removed.length) {

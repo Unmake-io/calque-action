@@ -1,5 +1,5 @@
 name: Calque scan
-description: Inventory every page of a deployed Next.js site, audit SEO, indexing, share previews, accessibility, performance and UI consistency, write DESIGN.md, and review preview deployments against production. Read-only on your code.
+description: Inventory every page of a deployed site (Next.js, Astro, SvelteKit, Nuxt or any site with a sitemap), audit SEO, indexing, share previews, accessibility, performance and UI consistency, write DESIGN.md, and review preview deployments against production. Read-only on your code.
 branding:
   icon: layout
   color: blue

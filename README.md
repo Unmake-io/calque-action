@@ -1,6 +1,6 @@
 # Calque Action
 
-Scans a deployed Next.js site after each Vercel deployment: every page from the repo's routes and the sitemap, an HTML
+Scans a deployed site after each deployment (Vercel, Netlify, Cloudflare Pages…): every page from the repo's routes (Next.js, Astro, SvelteKit, Nuxt) or the sitemap, an HTML
 snapshot of each, and deterministic checks, no AI:
 
 - **SEO** and **Indexing**: titles, descriptions, canonicals, noindex left on in production, sitemap URLs that 404 or

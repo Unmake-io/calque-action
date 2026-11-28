@@ -1,4 +1,4 @@
-// Reads a Next.js App Router repo and lists every page route with its file.
+// Lists a site's page routes with their files: from the code (Next.js, Astro, SvelteKit, Nuxt), or from its URLs.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -10,36 +10,126 @@ const PAGE_FILES = ['page.tsx', 'page.ts', 'page.jsx', 'page.js', 'page.mdx'];
 const PRIVATE_PREFIXES = ['/app', '/dashboard', '/account', '/settings', '/admin', '/login', '/signin', '/sign-in', '/signup', '/sign-up', '/register', '/auth', '/oauth', '/onboarding', '/invite', '/preview',
   ...(process.env.PAGEWISE_PRIVATE || '').split(',').map((x) => x.trim().replace(/\/$/, '')).filter((x) => x.startsWith('/'))];
 
+// Page routes from the code, for the frameworks whose routes are files. Each convention says where pages live, which
+// files are pages and how a file name becomes a URL segment; all of them use [param], [...rest] and [[...optional]]
+// (Nuxt and SvelteKit's [[optional]] too). When none applies, the scanner infers routes from the sitemap (inferRoutes).
+const SCRIPT = /\.(tsx|ts|jsx|js|mdx)$/;
+const CONVENTIONS = [
+  // Next.js App Router: a folder per segment, page.* inside; (group) folders, _private and @slots are not URLs.
+  { framework: 'next', dirs: ['app', 'src/app'], mode: 'dir', page: (n) => /^page\.(tsx|ts|jsx|js|mdx)$/.test(n), skipDir: (n) => n.startsWith('_') || n.startsWith('@') || n === 'api' },
+  // Next.js Pages Router: a file per page, index for the folder; _app, _document, _error and api/ are not pages.
+  { framework: 'next', dirs: ['pages', 'src/pages'], mode: 'file', needs: 'next', page: (n) => SCRIPT.test(n) && !n.startsWith('_') && !/\.(test|spec|d)\./.test(n), skipDir: (n) => n === 'api' || n.startsWith('_') },
+  // Astro: src/pages, .astro / .md / .mdx / .html files (.ts and .js there are endpoints); _ files are ignored.
+  { framework: 'astro', dirs: ['src/pages'], mode: 'file', needs: 'astro', page: (n) => /\.(astro|md|mdx|markdoc|html)$/.test(n) && !n.startsWith('_'), skipDir: (n) => n.startsWith('_') },
+  // SvelteKit: a folder per segment, +page.svelte inside; (group) folders; [slug=matcher] params.
+  { framework: 'sveltekit', dirs: ['src/routes'], mode: 'dir', needs: '@sveltejs/kit', page: (n) => /^\+page(@[\w-]*)?\.(svelte|md|svx)$/.test(n), skipDir: (n) => n.startsWith('_') },
+  // Nuxt: pages/ (app/pages in Nuxt 4), .vue files, index.vue for the folder.
+  { framework: 'nuxt', dirs: ['pages', 'app/pages', 'src/pages'], mode: 'file', needs: 'nuxt', page: (n) => /\.vue$/.test(n), skipDir: (n) => n.startsWith('_') || n === 'components' },
+];
+
+function deps(repo) {
+  try { const p = JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8')); return { ...p.dependencies, ...p.devDependencies }; } catch { return {}; }
+}
+// A segment as written in the code, in the shared [param] notation: SvelteKit's [slug=int] loses its matcher, Nuxt's
+// [[slug]] (optional) becomes [[...slug]] for the matcher below. Returns null for a segment that is not part of the URL.
+function urlSeg(s) {
+  if (s.startsWith('(') && s.endsWith(')')) return null;
+  return s.replace(/\[([^\]=]+)=[^\]]+\]/g, '[$1]').replace(/^\[\[(?!\.\.\.)([^\]]+)\]\]$/, '[[...$1]]');
+}
+
 export function readRoutes(repo) {
-  const appDir = path.join(repo, 'app');
+  const d = deps(repo);
   const out = [];
-  const walk = (dir, segs) => {
-    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (!e.isDirectory()) continue;
-      const n = e.name;
-      if (n.startsWith('_') || n.startsWith('@') || n === 'api' || n === 'node_modules') continue;
-      walk(path.join(dir, n), [...segs, n]);
+  const seen = new Set();
+  let framework = null;
+  for (const c of CONVENTIONS) {
+    if (c.needs && !d[c.needs]) continue;
+    // The Pages Router only counts in a Next.js project; the App Router folder counts on its own (older checkouts).
+    if (c.framework === 'next' && c.mode === 'dir' && !d.next && !fs.existsSync(path.join(repo, 'next.config.js')) && !fs.existsSync(path.join(repo, 'next.config.ts')) && !fs.existsSync(path.join(repo, 'next.config.mjs'))) {
+      // A bare app/ folder without Next.js (Remix, React Router) is not an App Router.
+      if (d['@remix-run/react'] || d['react-router'] || d['@react-router/dev']) continue;
     }
-    const file = PAGE_FILES.find((f) => fs.existsSync(path.join(dir, f)));
-    if (!file) return;
-    const urlSegs = segs.filter((s) => !(s.startsWith('(') && s.endsWith(')')));
-    const route = '/' + urlSegs.join('/');
-    const dynamic = urlSegs.some((s) => s.startsWith('['));
-    const isPrivate = PRIVATE_PREFIXES.some((p) => route === p || route.startsWith(p + '/'));
-    const src = fs.readFileSync(path.join(dir, file), 'utf8');
-    out.push({
-      route: route === '/' ? '/' : route,
-      file: path.relative(repo, path.join(dir, file)),
-      dynamic,
-      isPrivate,
-      hasMetadata: /export\s+(const\s+metadata|async\s+function\s+generateMetadata|function\s+generateMetadata)/.test(src),
-      hasStaticParams: /generateStaticParams/.test(src),
-      matcher: toRegex(urlSegs),
-      specificity: urlSegs.reduce((n, s) => n + (s.startsWith('[[...') ? 0 : s.startsWith('[...') ? 1 : s.startsWith('[') ? 2 : 3), 0) * 10 + urlSegs.length,
-    });
+    for (const base of c.dirs) {
+      const root = path.join(repo, base);
+      if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) continue;
+      const before = out.length;
+      walk(repo, root, [], c, out, seen);
+      if (out.length > before) framework = framework || c.framework;
+    }
+  }
+  const sorted = out.sort((a, b) => a.route.localeCompare(b.route));
+  sorted.framework = framework;
+  return sorted;
+}
+
+function walk(repo, dir, segs, c, out, seen) {
+  let entries = [];
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const e of entries) {
+    if (!e.isDirectory() || e.name === 'node_modules' || c.skipDir(e.name)) continue;
+    walk(repo, path.join(dir, e.name), [...segs, e.name], c, out, seen);
+  }
+  const files = entries.filter((e) => e.isFile() && c.page(e.name)).map((e) => e.name);
+  if (c.mode === 'dir') { if (files[0]) add(repo, path.join(dir, files[0]), segs, out, seen); return; }
+  for (const f of files) {
+    const stem = f.replace(/\.[^.]+$/, '');
+    add(repo, path.join(dir, f), stem === 'index' ? segs : [...segs, stem], out, seen);
+  }
+}
+
+function add(repo, file, segs, out, seen) {
+  const urlSegs = segs.map(urlSeg).filter((s) => s !== null && s !== '');
+  const route = '/' + urlSegs.join('/');
+  if (seen.has(route)) return;
+  seen.add(route);
+  const src = fs.readFileSync(file, 'utf8');
+  out.push({
+    route,
+    file: path.relative(repo, file),
+    dynamic: urlSegs.some((s) => s.startsWith('[')),
+    isPrivate: PRIVATE_PREFIXES.some((p) => route === p || route.startsWith(p + '/')),
+    // Next.js declares titles in code (metadata); elsewhere the head is written in the page or its layout, so the
+    // page is assumed to have one and the scan judges the result.
+    hasMetadata: /\.(tsx|ts|jsx|js|mdx)$/.test(file) && /[\\/](page\.|pages[\\/])/.test(file) ? /export\s+(const\s+metadata|async\s+function\s+generateMetadata|function\s+generateMetadata)|<Head\b|next\/head/.test(src) : true,
+    hasStaticParams: /generateStaticParams|getStaticPaths|entries\s*=|export\s+(const|function)\s+entries|prerender/.test(src),
+    matcher: toRegex(urlSegs),
+    specificity: specificity(urlSegs),
+  });
+}
+const specificity = (urlSegs) => urlSegs.reduce((n, s) => n + (s.startsWith('[[...') ? 0 : s.startsWith('[...') ? 1 : s.startsWith('[') ? 2 : 3), 0) * 10 + urlSegs.length;
+
+// Routes inferred from the site's own URLs when the code gives none (any framework, or a static site). Under one
+// folder, siblings that have at most a couple of sub-pages each are items of one template when there are at least 8 of
+// them (fewer cost no more to scan one by one): they become /folder/[slug], and their own sub-pages follow
+// (/vendors/[slug]/alternatives). A sibling with several sub-pages of its own (/vendors/category) is a section and
+// stays as it is. There is no source file: findings point to the page and its selectors.
+const MIN_ITEMS = 8;
+export function inferRoutes(paths) {
+  const root = { kids: new Map(), page: false };
+  for (const p of new Set(['/', ...paths])) {
+    let n = root;
+    for (const seg of p.split('/').filter(Boolean)) { if (!n.kids.has(seg)) n.kids.set(seg, { kids: new Map(), page: false }); n = n.kids.get(seg); }
+    n.page = true;
+  }
+  const merge = (a, b) => { a.page = a.page || b.page; for (const [k, v] of b.kids) a.kids.set(k, a.kids.has(k) ? merge(a.kids.get(k), v) : v); return a; };
+  const out = [];
+  const visit = (n, segs, depth) => {
+    if (n.page) out.push(segs);
+    const items = depth > 0 ? [...n.kids].filter(([, c]) => c.kids.size < 3) : [];
+    let kids = [...n.kids];
+    if (items.length >= MIN_ITEMS) {
+      const param = `[${segs.filter((s) => s.startsWith('[')).length ? 'slug' + (segs.filter((s) => s.startsWith('[')).length + 1) : 'slug'}]`;
+      const merged = items.reduce((m, [, c]) => merge(m, c), { kids: new Map(), page: false });
+      kids = [...kids.filter(([k]) => !items.some(([i]) => i === k)), [param, merged]];
+    }
+    for (const [k, c] of kids) visit(c, [...segs, k], depth + 1);
   };
-  walk(appDir, []);
-  return out.sort((a, b) => a.route.localeCompare(b.route));
+  visit(root, [], 0);
+  return out.map((segs) => {
+    const route = '/' + segs.join('/');
+    const dynamic = segs.some((s) => s.startsWith('['));
+    return { route, file: '', inferred: true, dynamic, isPrivate: PRIVATE_PREFIXES.some((x) => route === x || route.startsWith(x + '/')), hasMetadata: true, hasStaticParams: false, matcher: toRegex(segs), specificity: specificity(segs) };
+  }).sort((a, b) => a.route.localeCompare(b.route));
 }
 
 function toRegex(segs) {
