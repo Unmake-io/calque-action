@@ -157,6 +157,10 @@ async function worker(list = queue, ctx = browser, cookies = null) {
       // polling (analytics, chat widgets) would otherwise hold every page for the whole timeout.
       const resp = await page.goto(origin + q.path, { waitUntil: 'load', timeout: 30000 });
       await page.waitForNetworkIdle({ idleTime: 300, timeout: 1500 }).catch(() => {});
+      // The host's traffic protection answered instead of the site (Vercel Security Checkpoint, Cloudflare challenge):
+      // that page says nothing about the site, so it is reported as not scanned rather than audited.
+      { const h = resp?.headers() || {}; const st = resp?.status() ?? 0;
+        if (h['x-vercel-mitigated'] === 'challenge' || h['cf-mitigated'] === 'challenge' || ((st === 403 || st === 429 || st === 503) && /security checkpoint|just a moment|attention required/i.test(await page.title().catch(() => '')))) throw new Error(`challenged by the host's traffic protection (${st})`); }
       t.load = Date.now() - t0;
       const finalPath = norm(page.url());
       const data = await page.evaluate((orig) => {
@@ -642,6 +646,8 @@ for (const r of results) {
 fs.writeFileSync(path.join(outDir, 'raw.json'), JSON.stringify({ origin, review: REVIEW, framework, inferred: !framework, appRoot, tokens, site, partial: !!ONLY, scannedRoutes: ONLY ? [...ONLY] : null, scannedAt: new Date().toISOString(), routes: [...byRoute.values()], unmatched, sitemapCount: sitemap.size, privateRoutes: routes.filter((r) => r.isPrivate).map((r) => ({ route: r.route, file: r.file })), pages: results }, null, 1));
 const timed = results.filter((r) => r.timing && !r.reused).sort((a, b) => b.timing.total - a.timing.total);
 const sum = (k) => Math.round(timed.reduce((n, r) => n + (r.timing[k] || 0), 0) / 1000);
+{ const ch = results.filter((r) => /challenged by the host/.test(r.error || '')).length;
+  if (ch) console.log(`::warning::Calque: ${ch} of ${results.length} pages were answered by the host's traffic protection (a challenge page), not by the site, and were not audited. Allow CalqueBot in the host's firewall, or run the scan again later.`); }
 console.log('\nscanned', results.length, 'pages (' + results.filter((r) => r.reused).length + ' unchanged, results reused); sitemap', sitemap.size, 'urls; unmatched', unmatched.length);
 console.log(`browser time: load ${sum('load')}s · read ${sum('read')}s · axe ${sum('axe')}s · capture ${sum('capture')}s`);
 console.log('slowest:', timed.slice(0, 5).map((r) => `${r.path} ${(r.timing.total / 1000).toFixed(1)}s`).join(', '));

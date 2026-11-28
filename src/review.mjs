@@ -1,6 +1,7 @@
 // Pull request review: compares a preview deployment with the last production scan, then writes the result to the
 // job summary and, when the workflow allows it (pull-requests: write), to one comment on the pull request that it
 // keeps up to date. It never touches the code.
+import './api-retry.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { readRoutes } from './routes.mjs';

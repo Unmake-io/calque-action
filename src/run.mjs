@@ -12,6 +12,7 @@
 //   PAGEWISE_KIND       "auto" (from the GitHub event), "production" or "review"
 //   PAGEWISE_PREVIEW_URL  preview URL, or a template with {branch} (Vercel branch URL), for reviews
 //   GITHUB_TOKEN        lets a review comment on the pull request (needs pull-requests: write)
+import './api-retry.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
