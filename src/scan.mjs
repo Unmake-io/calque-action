@@ -115,8 +115,15 @@ const browser = await puppeteer.launch({ executablePath: process.env.PAGEWISE_CH
 const results = [];
 const sheetUrls = new Set();
 // Each worker takes pages from a list; signed-in pages use their own browser context holding the test account session.
-async function worker(list = queue, ctx = browser, cookies = null) {
+// Pages render side by side, so all but one tab would be hidden: Chrome then records no LCP, pauses animation frames
+// and may delay lazy content. Focus emulation keeps every tab visible, as a visitor's would be.
+async function openPage(ctx) {
   const page = await ctx.newPage();
+  try { await (await page.createCDPSession()).send('Emulation.setFocusEmulationEnabled', { enabled: true }); } catch {}
+  return page;
+}
+async function worker(list = queue, ctx = browser, cookies = null) {
+  const page = await openPage(ctx);
   if (cookies) await page.setCookie(...cookies);
   await page.setUserAgent(UA);
   if (Object.keys(HEADERS).length) await page.setExtraHTTPHeaders(HEADERS);
@@ -342,7 +349,7 @@ if (LOGIN_URL && EMAIL && PASSWORD && !ONLY) {
   if (!REVIEW || new URL(origin).host === prodHost) { signedIn.error = 'Signed-in pages are only scanned on previews and staging, never on production.'; console.log('Calque: ' + signedIn.error); }
   else {
     const ctx = await browser.createBrowserContext();
-    const page = await ctx.newPage();
+    const page = await openPage(ctx);
     await page.setUserAgent(UA);
     if (Object.keys(HEADERS).length) await page.setExtraHTTPHeaders(HEADERS);
     try {
