@@ -54,6 +54,11 @@ async function served(pathname) {
 // Review of a preview deployment: the site's own absolute URLs (sitemap, robots) point at production, so they are
 // read on the preview instead, by path.
 const REVIEW = process.env.PAGEWISE_KIND === 'review';
+// A scan of a pasted address (getcalque.com's "Try it on your site", run on Calque's own runners): nobody has shown the
+// site is theirs, so no probe beyond what a visitor's browser loads (no exposed files, admin pages, data or DNS checks),
+// and at most PAGEWISE_MAX_PAGES pages, the home page first.
+const PUBLIC_SCAN = process.env.PAGEWISE_PUBLIC === '1';
+const MAX_PAGES = Number(process.env.PAGEWISE_MAX_PAGES || 0);
 const here = (u) => { try { const x = new URL(u, origin); return REVIEW ? origin + x.pathname + x.search : x.href; } catch { return u; } };
 fs.mkdirSync(path.join(outDir, 'thumbs'), { recursive: true });
 
@@ -122,6 +127,7 @@ for (const r of byRoute.values()) {
   if (!r.dynamic) queue.push({ route: r.route, path: r.route, inSitemap: r.sitemapUrls.includes(r.route) });
   else r.sitemapUrls.slice(0, SAMPLES_PER_DYNAMIC).forEach((p, k) => queue.push({ route: r.route, path: p, inSitemap: true, sameTemplate: k > 0 }));
 }
+if (MAX_PAGES && queue.length > MAX_PAGES) { queue.sort((a, b) => (a.path === '/' ? -1 : b.path === '/' ? 1 : a.path.split('/').length - b.path.split('/').length)); queue.length = MAX_PAGES; }
 
 // 4. Scan
 const browser = await puppeteer.launch({ executablePath: process.env.PAGEWISE_CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox', '--disable-dev-shm-usage'] });
@@ -570,7 +576,7 @@ const preProbe = new Map(); let preStop = false;
 (async () => {
   if (ONLY) return;
   const rendered = new Set(queue.map((x) => x.path));
-  const list = [...new Set([...unmatched, ...[...byRoute.values()].flatMap((r) => r.sitemapUrls)])].filter((p) => !rendered.has(p)).slice(0, 6000);
+  const list = [...new Set([...unmatched, ...[...byRoute.values()].flatMap((r) => r.sitemapUrls)])].filter((p) => !rendered.has(p)).slice(0, PUBLIC_SCAN ? 300 : 6000);
   let k = 0;
   await Promise.all(Array.from({ length: sameHost ? 1 : 8 }, async () => { while (k < list.length && !preStop) { const p = list[k++]; const pr = probe(p, true).catch(() => ({ status: 0, chain: [] })); preProbe.set(p, pr); await pr.catch(() => {}); } }));
 })().catch(() => {});
@@ -737,7 +743,7 @@ async function probe(p, read) {
 const checked = {};
 const tProbe = Date.now();
 preStop = true; // the rest is checked here, once
-{ const list = [...toCheck.keys()].slice(0, 6000); let k = 0;
+{ const list = [...toCheck.keys()].slice(0, PUBLIC_SCAN ? 300 : 6000); let k = 0;
   if (toCheck.size > list.length) console.log(`Indexing check: ${toCheck.size} URLs, the first ${list.length} were checked.`);
   await Promise.all(Array.from({ length: sameHost ? 2 : 16 }, async () => { while (k < list.length) { const p = list[k++]; const c = toCheck.get(p); checked[p] = { ...(await ((c.fromSitemap && preProbe.get(p)) || probe(p, c.fromSitemap))), fromSitemap: c.fromSitemap, route: c.route, from: [...c.from].slice(0, 20) }; } })); }
 
@@ -795,7 +801,7 @@ site.delivery = delivery;
 // maps, and secrets shipped in the site's own JavaScript or HTML. Read-only requests; findings are masked.
 const security = { httpRedirect: null, exposed: [], cors: null, sourceMaps: [], secrets: [], adminLogin: [], deps: null, openData: [], cert: null, email: null, securityTxt: null };
 const backendTexts = [];
-if (!REVIEW && !ONLY) {
+if (!REVIEW && !ONLY && !PUBLIC_SCAN) {
   try {
     const u = new URL(origin);
     if (u.protocol === 'https:') {

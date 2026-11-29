@@ -37,6 +37,13 @@ export function measureEdits(items) {
       if (p === 'display') { props[p] = !els.length || els.every((e) => !e.getClientRects().length || getComputedStyle(e).display === 'none' || getComputedStyle(e).visibility === 'hidden') ? 'done' : 'not'; continue; }
       if (!els.length) { props[p] = 'not'; continue; }
       let ok;
+      // a theme token, measured on :root: the same text, or the same colour or length once the browser reads both
+      if (p.startsWith('--')) {
+        const got = getComputedStyle(document.documentElement).getPropertyValue(p).trim(), want = String(c.to).trim();
+        const same = (prop) => CSS.supports(prop, got) && CSS.supports(prop, want) && computed(prop, got) === computed(prop, want);
+        props[p] = norm(got).toLowerCase() === norm(want).toLowerCase() || same('color') || same('width') || same('box-shadow') ? 'done' : 'not';
+        continue;
+      }
       // an element holding only text, or its one run of text beside an icon or a nested element
       if (p === 'text') ok = els.map((e) => norm(e.textContent) === norm(c.to) || norm([...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.nodeValue).join(' ')) === norm(c.to));
       else {
