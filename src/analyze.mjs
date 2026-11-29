@@ -747,7 +747,7 @@ const out = {
     path: p.path, route: p.route, file: routeInfo.get(p.route)?.file, id: p.id, status: p.status, finalPath: p.finalPath, redirected: p.redirected,
     title: p.title, description: p.description, canonical: p.canonical, robots: p.robots, ogTitle: p.ogTitle, ogImage: p.ogImage, lang: p.lang, h1: p.h1,
     signedIn: !!p.signedIn, xRobots: p.xRobots, headers: p.headers || null, cookies: (p.cookies || []).map((c) => c.name), share: p.redirected ? null : (() => { const sh = shareOf(p); return { title: sh.title, description: sh.description, image: sh.image, w: sh.info?.w || null, h: sh.info?.h || null, ok: sh.info ? sh.info.status === 200 : null, card: sh.card || null, siteName: sh.siteName || null, icon: sh.icon || null }; })(),
-    inSitemap: p.inSitemap, inbound: [...(inbound.get(p.path) || [])].length, outbound: (p.links || []).length, height: p.height,
+    inSitemap: p.inSitemap, inbound: [...(inbound.get(p.path) || [])].length, outbound: (p.links || []).length, linksTo: [...new Set(p.links || [])].slice(0, 150), height: p.height,
     snapshot: !!p.snapshot, image: !!p.image, css: p.css || [], timing: p.timing,
     perf: p.perf ? { ttfb: p.perf.ttfb, lcp: p.perf.lcp, cls: p.perf.cls, requests: p.perf.requests, bytes: p.perf.bytes, thirdParty: (p.perf.thirdParty || []).length } : null,
     agents: p.agents ? { rawText: p.agents.rawText, renderedText: p.agents.renderedText, jsonld: (p.agents.jsonld || []).flatMap((x) => x.types) } : null,
