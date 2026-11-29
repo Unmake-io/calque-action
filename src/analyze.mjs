@@ -517,6 +517,36 @@ if (badLd.length) add({ kind: 'Agents', severity: 'high', title: 'Invalid struct
 const noLd = live.filter((p) => !p.signedIn && !isNoindex(p) && !p.route.includes('[') && !(p.agents?.jsonld || []).length);
 if (noLd.length && !raw.partial) add({ kind: 'Agents', severity: 'low', title: `No structured data on ${pl(noLd.length, 'page')}`, detail: 'Structured data tells agents what a page is (product, article, FAQ, organisation).', pages: noLd.map((p) => p.path), expected: 'A JSON-LD block describing the page (Organization, Product, Article, FAQPage…)', rule: 'jsonld-missing' });
 
+// Tailwind (30 Nov 2026): values off the theme scale and classes that fight on one element, only on sites that use it.
+const deps = (() => { const n = {}; for (const d of [repo, ROOT ? path.join(repo, ROOT) : null].filter(Boolean)) { try { const pj = JSON.parse(fs.readFileSync(path.join(d, 'package.json'), 'utf8')); Object.assign(n, pj.devDependencies, pj.dependencies); } catch {} } return n; })();
+const twVer = deps.tailwindcss || deps['@tailwindcss/postcss'] || deps['@tailwindcss/vite'] || null;
+const tailwind = twVer ? { version: /^[\^~]?4|^4|@4|next/.test(String(twVer)) || deps['@tailwindcss/postcss'] || deps['@tailwindcss/vite'] ? 4 : 3 } : null;
+if (tailwind) {
+  const arb = new Map(), conf = new Map();
+  for (const p of pages) {
+    for (const [c, k] of Object.entries(p.design?.twArb || {})) { const x = arb.get(c) || { n: 0, pages: new Set() }; x.n += k; x.pages.add(p.path); arb.set(c, x); }
+    for (const [c, k] of Object.entries(p.design?.twConf || {})) { const x = conf.get(c) || { n: 0, pages: new Set() }; x.n += k; x.pages.add(p.path); conf.set(c, x); }
+  }
+  const famOf = (c) => c.replace(/-\[[^\]]+\]$/, '').replace(/^-/, '');
+  const FAM = { text: 'text size or colour', bg: 'background colour', p: 'padding', px: 'horizontal padding', py: 'vertical padding', m: 'margin', mt: 'space above', mb: 'space below', gap: 'gap', w: 'width', h: 'height', 'max-w': 'max width', rounded: 'corner radius', leading: 'line height', tracking: 'letter spacing', shadow: 'shadow', border: 'border' };
+  const byFam = new Map(); for (const [c, x] of arb) { const f = famOf(c); (byFam.get(f) || byFam.set(f, []).get(f)).push([c, x]); }
+  const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  for (const [f, list] of [...byFam].sort((a, b) => b[1].length - a[1].length)) {
+    const uses = list.reduce((n, [, x]) => n + x.n, 0); if (list.length < 2 && uses < 4) continue;
+    const allPages = [...new Set(list.flatMap(([, x]) => [...x.pages]))];
+    const top = list.sort((a, b) => b[1].n - a[1].n).slice(0, 6).map(([c]) => c);
+    add({ kind: 'UI consistency', severity: list.length >= 4 ? 'medium' : 'low', title: `${list.length} ${FAM[f] || f} value${list.length === 1 ? '' : 's'} off the Tailwind scale (${f}-[…])`, detail: `${top.join(', ')}${list.length > top.length ? ` and ${list.length - top.length} more` : ''}: arbitrary values, ${pl(uses, 'use')} on ${pl(allPages.length, 'page')}. Each one is a value no token holds, so the next change has to find them all.`, pages: allPages, hints: grep(esc(top[0])).slice(0, 2), expected: `Classes from the theme scale (${f}-4, ${f}-6…), or one token added to the theme${tailwind.version === 4 ? ' (@theme in the CSS)' : ' (theme.extend in tailwind.config)'} for a value the design really needs`, rule: 'tw-arbitrary', tailwind: true });
+    if (issues.filter((i) => i.rule === 'tw-arbitrary').length >= 6) break;
+  }
+  const confList = [...conf].sort((a, b) => b[1].n - a[1].n);
+  if (confList.length) {
+    const ex = confList.slice(0, 5).map(([k]) => { const [cls, tag] = k.split('|'); return `<${tag} class="… ${cls} …">`; });
+    const allPages = [...new Set(confList.flatMap(([, x]) => [...x.pages]))];
+    const [first] = confList[0][0].split('|'); const [c1, c2] = first.split(' ');
+    add({ kind: 'UI consistency', severity: 'medium', title: `${pl(confList.length, 'pair')} of Tailwind classes that fight on one element`, detail: `${ex.join(', ')}. Only one of each pair applies, decided by the order of the generated CSS, not by the class list: the result can change with the next build.`, pages: allPages, hints: grep(`${esc(c1)}[^"'\n]*${esc(c2)}|${esc(c2)}[^"'\n]*${esc(c1)}`).slice(0, 2), expected: 'One class per property and breakpoint on each element (merge conditional classes with tailwind-merge or cn() when they come from props)', rule: 'tw-conflict', tailwind: true });
+  }
+}
+
 // fonts
 const fonts = {};
 for (const p of pages) for (const [f, c] of Object.entries(p.fonts || {})) fonts[f] = (fonts[f] || 0) + c;
@@ -755,6 +785,7 @@ const out = {
     issues: pageIssues(p.path).map((i) => i.id),
   }])),
   // the site's dependencies (names only), so Opportunities can tell which tools it works with
+  tailwind,
   stack: (() => { const names = new Set(); for (const d of [repo, ROOT ? path.join(repo, ROOT) : null].filter(Boolean)) { try { const pj = JSON.parse(fs.readFileSync(path.join(d, 'package.json'), 'utf8')); Object.keys({ ...pj.dependencies, ...pj.devDependencies }).forEach((n) => names.add(n)); } catch {} } return [...names].slice(0, 400); })(),
   issues, designSystem, designRules, fonts, navCount, agentReadiness: raw.site ? { llmsTxt: raw.site.llmsTxt, aiBlocked: raw.site.aiBlocked } : null,
 };

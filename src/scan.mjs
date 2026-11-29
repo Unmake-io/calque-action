@@ -224,9 +224,32 @@ async function worker(list = queue, ctx = browser, cookies = null) {
           design: (() => {
             // What the page actually uses, counted on visible elements: the raw material for DESIGN.md.
             const text = {}, bg = {}, size = {}, radius = {}, inc = (m, k) => { if (k) m[k] = (m[k] || 0) + 1; };
+            // Tailwind (30 Nov 2026): arbitrary values (p-[13px], text-[#8f8dff]) and two classes of one family on one
+            // element (p-4 p-6), counted on every element; analyze reports them only on Tailwind sites.
+            const twArb = {}, twConf = {};
+            const fam = (b) => { if (/^(inset-ring|inset-shadow|ring|outline|divide|space-y-reverse|space-x-reverse)/.test(b)) return null; const m = /^-?(p[xytrblse]?|m[xytrblse]?|gap(?:-[xy])?|space-[xy]|w|h|size|min-w|min-h|max-w|max-h|inset(?:-[xy])?|top|right|bottom|left|z|order|basis|grow|shrink|leading|tracking|opacity|rounded(?:-(?:tl|tr|br|bl|ss|se|es|ee|t|r|b|l|s|e))?|shadow|font|text|bg|border(?:-[xytrblse])?|grid-cols|grid-rows|col-span|row-span|items|justify|content|self|place-[a-z]+|object|aspect|duration|ease|delay)(?:-|$)/.exec(b); if (!m) return /^(block|inline|inline-block|flex|inline-flex|grid|inline-grid|hidden|contents)$/.test(b) ? 'display' : /^flex-(row|col)/.test(b) ? 'flex-dir' : null;
+              let f = m[1]; const rest = b.slice(m[0].length);
+              if (f === 'text') f = /^(xs|sm|base|lg|[0-9]?xl)(\/.+)?$|^\[\d/.test(rest) ? 'text-size' : /^(left|center|right|justify|start|end)$/.test(rest) ? 'text-align' : /^(ellipsis|clip|wrap|nowrap|balance|pretty)$/.test(rest) ? null : 'text-color';
+              else if (f === 'font') f = /^(thin|extralight|light|normal|medium|semibold|bold|extrabold|black)$|^\[\d/.test(rest) ? 'font-weight' : 'font-family';
+              else if (f === 'bg') f = /^(cover|contain|center|top|bottom|left|right|fixed|local|scroll|no-repeat|repeat|clip-|origin-|linear|radial|conic|gradient|none|blend|size-|position-|image-)|^\[(url|[a-z-]*gradient)/.test(rest) ? null : 'bg-color';
+              else if (/^border/.test(f)) f = /^(solid|dashed|dotted|double|none|hidden|collapse|separate)$/.test(rest) ? 'border-style' : /^\d+$|^$|^\[\d/.test(rest) ? f + '-width' : f + '-color';
+              else if (f === 'shadow') f = /^(2xs|xs|sm|md|lg|xl|2xl|none|inner)?$/.test(rest) ? 'shadow-size' : 'shadow-color';
+              else if (f === 'object') f = /^(cover|contain|fill|none|scale-down)$/.test(rest) ? 'object-fit' : 'object-position';
+              return f; };
             let n = 0;
             for (const el of document.body.querySelectorAll('*')) {
               if (++n > 4000) break;
+              const cls = typeof el.className === 'string' ? el.className.trim() : '';
+              if (cls && cls.length < 2000) {
+                const seen = {};
+                for (const t of cls.split(/\s+/)) {
+                  let i = -1, d = 0; for (let j = 0; j < t.length; j++) { const ch = t[j]; if (ch === '[') d++; else if (ch === ']') d--; else if (ch === ':' && !d) i = j; }
+                  const v = t.slice(0, i + 1), imp = /^!|!$/.test(t.slice(i + 1)), b = t.slice(i + 1).replace(/^!|!$/g, '');
+                  const f = fam(b); if (!f) continue;
+                  const av = /-\[([^\]]+)\]$/.exec(b); if (av && /^-?[\d.]+(px|rem|em)$|^#[0-9a-f]{3,8}$|^(rgb|rgba|hsl|hsla|oklch|oklab|lab|lch)\(/i.test(av[1]) && Object.keys(twArb).length < 400) inc(twArb, b);
+                  const k = v + f; if (imp) continue; if (seen[k] && seen[k] !== b && Object.keys(twConf).length < 40) inc(twConf, [seen[k], b].sort().join(' ') + '|' + el.tagName.toLowerCase()); seen[k] = b;
+                }
+              }
               const r = el.getBoundingClientRect(); if (!r.width || !r.height) continue;
               const cs = getComputedStyle(el);
               const ownText = [...el.childNodes].some((c) => c.nodeType === 3 && c.textContent.trim());
@@ -259,7 +282,7 @@ async function worker(list = queue, ctx = browser, cookies = null) {
               const cs = getComputedStyle(f);
               const k = [f.tagName === 'TEXTAREA' ? 'auto' : cs.height, cs.borderTopLeftRadius, parseFloat(cs.borderTopWidth) > 0 ? cs.borderTopColor : 'none', cs.backgroundColor, cs.fontSize].join('|'); fields[k] = (fields[k] || 0) + 1;
             }
-            return { text, bg, size, radius, styles, samples, links, fields };
+            return { text, bg, size, radius, styles, samples, links, fields, twArb, twConf };
           })(),
         };
       }, origin);
