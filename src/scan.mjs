@@ -272,7 +272,7 @@ async function worker(list = queue, ctx = browser, cookies = null) {
         const sizeOf = Object.fromEntries(res.map((r) => [r.name, size(r)]));
         const images = [...document.images].filter((i) => i.currentSrc && i.getBoundingClientRect().width > 0).map((i) => ({
           src: i.currentSrc, bytes: sizeOf[i.currentSrc] || 0, natural: i.naturalWidth, shown: Math.round(i.getBoundingClientRect().width),
-          noDims: !(i.getAttribute('width') && i.getAttribute('height')) && getComputedStyle(i).aspectRatio === 'auto', lazy: i.loading === 'lazy', sel: sel(i),
+          noDims: !(i.getAttribute('width') && i.getAttribute('height')) && getComputedStyle(i).aspectRatio === 'auto', lazy: i.loading === 'lazy', sel: sel(i), top: Math.round(i.getBoundingClientRect().top + scrollY), priority: (i.getAttribute('fetchpriority') || '').toLowerCase(),
         }));
         // Parser-inserted scripts only: scripts a framework adds later (Next.js prefetches) are async by nature, even
         // without the attribute, so the .async property is the test, not the attribute.
@@ -280,6 +280,19 @@ async function worker(list = queue, ctx = browser, cookies = null) {
         const insecure = location.protocol === 'https:' ? [...new Set([...res.map((r) => r.name), ...[...document.querySelectorAll('img[src],script[src],link[href],iframe[src],video[src],audio[src],source[src]')].map((e) => e.src || e.href)].filter((u) => /^http:\/\//.test(u || '')))].slice(0, 20) : [];
         const scripts = [...new Set(res.filter((r) => /\.m?js(\?|$)/.test(r.name) || r.initiatorType === 'script').map((r) => r.name).filter((u) => { try { return new URL(u).host === location.host; } catch { return false; } }))];
         const thirdParty = [...new Set(res.map((r) => { try { return new URL(r.name).host; } catch { return ''; } }).filter((h) => h && h !== location.host))];
+        // Main-thread blocking during the load (Long Animation Frames, buffered): total blocking time past 50 ms per
+        // frame, and the scripts that took the most of it.
+        let tbt = 0; const loafBy = {};
+        await buffered('long-animation-frame', (es) => { for (const e of es) { tbt += Math.max(0, (e.blockingDuration ?? e.duration - 50)); for (const sc of e.scripts || []) { const u = (sc.sourceURL || sc.invoker || '').split('?')[0]; if (u) loafBy[u] = (loafBy[u] || 0) + sc.duration; } } });
+        const tbtScripts = Object.entries(loafBy).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([u, d]) => [u, Math.round(d)]);
+        // The LCP element when it is an image: lazy loading or no priority delays the main content
+        let lcpImg = null; await buffered('largest-contentful-paint', (es) => { const el = es[es.length - 1]?.element; if (el && el.tagName === 'IMG') lcpImg = { src: el.currentSrc || el.src, lazy: el.loading === 'lazy', priority: (el.getAttribute('fetchpriority') || '').toLowerCase(), sel: sel(el) }; });
+        // Fonts: files loaded, and faces that leave text invisible while they load (font-display auto or block)
+        const fontFiles = res.filter((r) => /\.(woff2?|ttf|otf)(\?|$)/.test(r.name)).map((r) => [r.name, size(r)]);
+        const blockFonts = [...new Set([...document.fonts].filter((f) => f.status === 'loaded' && (f.display === 'auto' || f.display === 'block')).map((f) => f.family.replace(/["']/g, '')))].slice(0, 6);
+        const domSize = document.getElementsByTagName('*').length;
+        const cssFiles = [...document.querySelectorAll('link[rel=stylesheet][href]')].map((l) => l.href).filter((u) => { try { return new URL(u).host === location.host; } catch { return false; } }).slice(0, 5);
+        const thirdScripts = [...new Set(res.filter((r) => r.initiatorType === 'script' || /\.m?js(\?|$)/.test(r.name)).map((r) => r.name).filter((u) => { try { return new URL(u).host !== location.host; } catch { return false; } }))].slice(0, 30);
         // Files from public CDNs (fixed versions) loaded without Subresource Integrity: a hacked CDN would run its code here.
         const CDN = /(^|\.)(cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com|code\.jquery\.com|stackpath\.bootstrapcdn\.com|maxcdn\.bootstrapcdn\.com|ajax\.googleapis\.com|cdn\.skypack\.dev|esm\.sh)$/;
         const noSri = [...document.querySelectorAll('script[src], link[rel=stylesheet][href]')].filter((n) => { try { const u = new URL(n.src || n.href); return u.host !== location.host && CDN.test(u.hostname) && !n.integrity; } catch { return false; } }).map((n) => n.src || n.href).slice(0, 10);
@@ -333,7 +346,7 @@ async function worker(list = queue, ctx = browser, cookies = null) {
         })();
         return {
           facts,
-          perf: { insecure, scripts, noSri, ttfb: Math.round(nav.responseStart || 0), dcl: Math.round(nav.domContentLoadedEventEnd || 0), lcp: Math.round(lcp), lcpEl, cls: +cls.toFixed(3), shifts, requests: res.length + 1, bytes: { html: nav.transferSize || nav.encodedBodySize || 0, ...by }, images, blocking, thirdParty },
+          perf: { insecure, scripts, noSri, tbt: Math.round(tbt), tbtScripts, lcpImg, fontFiles, blockFonts, domSize, thirdScripts, cssFiles, ttfb: Math.round(nav.responseStart || 0), dcl: Math.round(nav.domContentLoadedEventEnd || 0), lcp: Math.round(lcp), lcpEl, cls: +cls.toFixed(3), shifts, requests: res.length + 1, bytes: { html: nav.transferSize || nav.encodedBodySize || 0, ...by }, images, blocking, thirdParty },
           agents: { fakeButtons: fake, jsonld: ld, renderedText: (document.body.innerText || '').replace(/\s+/g, ' ').trim().length },
         };
       }, origin);
@@ -746,6 +759,23 @@ const shareImages = {};
 { const list = [...new Set(results.flatMap((r) => [r.share?.ogImage, r.share?.twImage]).filter((u) => u && /^https?:/.test(u)))]; let k = 0;
   await Promise.all(Array.from({ length: 8 }, async () => { while (k < list.length) { const u = list[k++]; shareImages[u] = await probeImage(u); } })); }
 console.log(`\nlink and sitemap checks: ${Object.keys(checked).length} URLs, share images: ${Object.keys(shareImages).length}, ${Math.round((Date.now() - tProbe) / 1000)}s`);
+
+// Delivery: compression and caching of the HTML and the site's own scripts and stylesheets, and the weight of
+// third-party scripts (their sizes are hidden from the page's timing API without Timing-Allow-Origin, so they are
+// fetched once here). Read-only GET requests.
+const delivery = { html: null, assets: [], third: [] };
+if (!ONLY) {
+  const enc = (r) => (r.headers.get('content-encoding') || '').toLowerCase();
+  try { const r = await fetch(origin + '/', { ...fetchOpts, headers: { ...fetchOpts.headers, 'accept-encoding': 'br, gzip' }, signal: AbortSignal.timeout(15000) }); delivery.html = { encoding: enc(r), cache: r.headers.get('cache-control') || '' }; await r.body?.cancel(); } catch {}
+  const own = [...new Set(results.flatMap((r) => r.perf?.scripts || []))];
+  const css = [...new Set(results.flatMap((r) => (r.perf?.cssFiles || [])))];
+  const sample = [...own.slice(0, 3), ...css.slice(0, 2)];
+  for (const u of sample) { try { const r = await fetch(u, { ...fetchOpts, headers: { ...fetchOpts.headers, 'accept-encoding': 'br, gzip' }, signal: AbortSignal.timeout(15000) }); const b = await r.arrayBuffer(); delivery.assets.push({ url: u, encoding: enc(r), cache: r.headers.get('cache-control') || '', bytes: b.byteLength }); } catch {} }
+  const third = new Map(); for (const r of results) for (const u of r.perf?.thirdScripts || []) { if (!third.has(u)) third.set(u, new Set()); third.get(u).add(r.path); }
+  let k = 0; const list = [...third.keys()].slice(0, 40);
+  await Promise.all(Array.from({ length: 6 }, async () => { while (k < list.length) { const u = list[k++]; try { const r = await fetch(u, { headers: { 'accept-encoding': 'br, gzip', 'user-agent': fetchOpts.headers?.['user-agent'] || 'CalqueBot' }, signal: AbortSignal.timeout(15000) }); if (!r.ok) continue; const b = await r.arrayBuffer(); delivery.third.push({ url: u, host: new URL(u).host, bytes: b.byteLength, pages: [...third.get(u)].slice(0, 20) }); } catch {} } }));
+}
+site.delivery = delivery;
 
 // Security, from outside like any visitor: HTTPS redirect, files that should never be public, CORS, public source
 // maps, and secrets shipped in the site's own JavaScript or HTML. Read-only requests; findings are masked.
