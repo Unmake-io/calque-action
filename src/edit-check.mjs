@@ -16,11 +16,20 @@ export function measureEdits(items) {
   const computedIn = (el, prop, v) => { const par = el.parentElement || document.body, t = document.createElement('div'); t.style.cssText = 'position:static;visibility:hidden;pointer-events:none;height:0;overflow:hidden'; t.style.setProperty(prop, v); par.append(t); const r = getComputedStyle(t).getPropertyValue(prop); t.remove(); return r; };
   const tracks = (t) => (t && t !== 'none' ? t.trim().split(/\s+(?![^(]*\))/).length : 0);
   const q = (s) => { try { return [...document.querySelectorAll(s)]; } catch { return []; } };
+  // Text compared without spaces (textContent glues <b>9 days</b><span>sooner</span>), and a search that looks next to
+  // a place first (same parent, then up to three levels), so a "Start free" in the hero is not taken for the header's.
+  const sq = (s) => norm(s).replace(/\s+/g, '').toLowerCase();
+  const near = (place, tag, ok) => { for (let a = place, k = 0; a && k < 4; a = a.parentElement, k++) { const hit = [...a.querySelectorAll(tag || '*')].find(ok); if (hit) return hit; } return q(tag || '*').find(ok) || null; };
   const out = items.map((it) => {
     let els = q(it.scope === 'all' && it.group ? it.group : it.selector);
     // The agent's change may move the element (a wrapper added, siblings reordered): find it again by tag and text.
+    // A selector with :nth-child can point at a sibling once the order changed: in that case too, trust the text.
+    const want = [norm(it.changes?.text?.to), norm(it.changes?.text?.from), norm(it.text)].filter(Boolean).map((t) => t.slice(0, 40));
+    if (els.length && it.scope !== 'all' && want.length && !String(it.selector || '').startsWith('(new') && !want.some((t) => sq(els[0].textContent).includes(sq(t)))) {
+      const hit = near(els[0].parentElement, it.tag, (e) => want.some((t) => sq(e.textContent).includes(sq(t))));
+      els = hit ? [hit] : [];
+    }
     if (!els.length && it.text) {
-      const want = [norm(it.changes.text?.to), norm(it.text)].filter(Boolean).map((t) => t.slice(0, 40));
       els = q(it.tag).filter((e) => want.some((t) => norm(e.textContent).includes(t))).slice(0, it.scope === 'all' ? 999 : 1);
     }
     const props = {};
@@ -45,7 +54,7 @@ export function measureEdits(items) {
       if (!els.length) { props[p] = 'not'; continue; }
       const el0 = els[0], base = (u) => String(u || '').split('?')[0].split('/').pop();
       if (p === 'move') {
-        const t = c.to || {}, tgt = q(t.selector)[0] || (t.text ? q(t.tag || '*').find((e) => e !== el0 && norm(e.textContent).startsWith(norm(t.text).slice(0, 40))) : null);
+        const t = c.to || {}, byText = () => (t.text ? near(el0.parentElement, t.tag, (e) => e !== el0 && !e.contains(el0) && sq(e.textContent).startsWith(sq(t.text).slice(0, 30))) : null), sel0 = q(t.selector)[0], tgt = sel0 && sel0 !== el0 && (!t.text || sq(sel0.textContent).startsWith(sq(t.text).slice(0, 30))) ? sel0 : byText();
         props[p] = !tgt ? 'not' : t.where === 'inside' ? (tgt.contains(el0) ? 'done' : 'not') : t.where === 'before' ? (el0.compareDocumentPosition(tgt) & Node.DOCUMENT_POSITION_FOLLOWING ? 'done' : 'not') : (tgt.compareDocumentPosition(el0) & Node.DOCUMENT_POSITION_FOLLOWING ? 'done' : 'not');
         continue;
       }
