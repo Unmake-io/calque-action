@@ -185,7 +185,13 @@ async function worker(list = queue, ctx = browser, cookies = null) {
         document.querySelectorAll('h1,h2,h3,p,a,button,li,span').forEach((el) => { const f = getComputedStyle(el).fontFamily.split(',')[0].replace(/["']/g, '').trim(); fonts[f] = (fonts[f] || 0) + 1; });
         const header = document.querySelector('header');
         const navLinks = header ? [...header.querySelectorAll('a[href]')].map((a) => (a.innerText || '').trim()).filter(Boolean) : [];
+        // for Opportunities: questions the page already answers (FAQ headings, details, dt) and the sites it links to
+        const qs = [...document.querySelectorAll('h2,h3,h4,summary,dt,button[aria-expanded]')].map((e) => (e.innerText || '').trim().replace(/\s+/g, ' ')).filter((t) => t.endsWith('?') && t.length < 200);
+        const self = new URL(orig).hostname.replace(/^www\./, '');
+        const outHosts = [...new Set([...document.querySelectorAll('a[href^="http"]')].map((a) => { try { return new URL(a.href).hostname.replace(/^www\./, ''); } catch { return ''; } }).filter((h) => h && h !== self && !h.endsWith('.' + self)))].slice(0, 40);
         return {
+          qa: { questions: qs.length, details: document.querySelectorAll('details').length, sample: qs.slice(0, 30) },
+          outHosts,
           title: document.title || null,
           description: meta('meta[name="description"]'),
           canonical: document.querySelector('link[rel="canonical"]')?.href || null,

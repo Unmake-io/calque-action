@@ -660,8 +660,11 @@ const out = {
     snapshot: !!p.snapshot, image: !!p.image, css: p.css || [], timing: p.timing,
     perf: p.perf ? { ttfb: p.perf.ttfb, lcp: p.perf.lcp, cls: p.perf.cls, requests: p.perf.requests, bytes: p.perf.bytes, thirdParty: (p.perf.thirdParty || []).length } : null,
     agents: p.agents ? { rawText: p.agents.rawText, renderedText: p.agents.renderedText, jsonld: (p.agents.jsonld || []).flatMap((x) => x.types) } : null,
+    qa: p.qa || null, outHosts: p.outHosts || [],
     issues: pageIssues(p.path).map((i) => i.id),
   }])),
+  // the site's dependencies (names only), so Opportunities can tell which tools it works with
+  stack: (() => { const names = new Set(); for (const d of [repo, ROOT ? path.join(repo, ROOT) : null].filter(Boolean)) { try { const pj = JSON.parse(fs.readFileSync(path.join(d, 'package.json'), 'utf8')); Object.keys({ ...pj.dependencies, ...pj.devDependencies }).forEach((n) => names.add(n)); } catch {} } return [...names].slice(0, 400); })(),
   issues, designSystem, designRules, fonts, navCount, agentReadiness: raw.site ? { llmsTxt: raw.site.llmsTxt, aiBlocked: raw.site.aiBlocked } : null,
 };
 fs.writeFileSync(path.join(outDir, 'data.json'), JSON.stringify(out));
