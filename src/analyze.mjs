@@ -520,7 +520,10 @@ if (noLd.length && !raw.partial) add({ kind: 'Agents', severity: 'low', title: `
 // Tailwind (30 Nov 2026): values off the theme scale and classes that fight on one element, only on sites that use it.
 const deps = (() => { const n = {}; for (const d of [repo, ROOT ? path.join(repo, ROOT) : null].filter(Boolean)) { try { const pj = JSON.parse(fs.readFileSync(path.join(d, 'package.json'), 'utf8')); Object.assign(n, pj.devDependencies, pj.dependencies); } catch {} } return n; })();
 const twVer = deps.tailwindcss || deps['@tailwindcss/postcss'] || deps['@tailwindcss/vite'] || null;
-const tailwind = twVer ? { version: /^[\^~]?4|^4|@4|next/.test(String(twVer)) || deps['@tailwindcss/postcss'] || deps['@tailwindcss/vite'] ? 4 : 3 } : null;
+// the dependency alone is not enough: create-next-app adds it to sites written with plain CSS (Framer migration test,
+// 30 Nov 2026), so the pages must use utility classes too (40 at least, counted by the scanner)
+const twUsed = pages.reduce((n, p) => n + (p.design?.twN || 0), 0) >= 40;
+const tailwind = twVer && twUsed ? { version: /^[\^~]?4|^4|@4|next/.test(String(twVer)) || deps['@tailwindcss/postcss'] || deps['@tailwindcss/vite'] ? 4 : 3 } : null;
 if (tailwind) {
   const arb = new Map(), conf = new Map();
   for (const p of pages) {
