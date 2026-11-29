@@ -35,7 +35,40 @@ export function measureEdits(items) {
         continue;
       }
       if (p === 'display') { props[p] = !els.length || els.every((e) => !e.getClientRects().length || getComputedStyle(e).display === 'none' || getComputedStyle(e).visibility === 'hidden') ? 'done' : 'not'; continue; }
+      // An element the edit adds: found by its tag and text, after the element it follows.
+      if (p === 'insert') {
+        const t = c.to || {}, anchor = q(t.afterSelector)[0] || (t.afterText ? q(t.afterTag || '*').find((e) => norm(e.textContent).includes(norm(t.afterText).slice(0, 40))) : null);
+        const want = t.kind === 'image' ? [...document.images] : q(it.tag).filter((e) => norm(e.textContent).includes(norm(t.text).slice(0, 40)));
+        props[p] = !want.length ? 'not' : anchor && want.some((e) => anchor.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING && (t.kind !== 'image' || anchor.parentElement?.contains(e))) ? 'done' : t.kind === 'image' ? 'not' : 'partial';
+        continue;
+      }
       if (!els.length) { props[p] = 'not'; continue; }
+      const el0 = els[0], base = (u) => String(u || '').split('?')[0].split('/').pop();
+      if (p === 'move') {
+        const t = c.to || {}, tgt = q(t.selector)[0] || (t.text ? q(t.tag || '*').find((e) => e !== el0 && norm(e.textContent).startsWith(norm(t.text).slice(0, 40))) : null);
+        props[p] = !tgt ? 'not' : t.where === 'inside' ? (tgt.contains(el0) ? 'done' : 'not') : t.where === 'before' ? (el0.compareDocumentPosition(tgt) & Node.DOCUMENT_POSITION_FOLLOWING ? 'done' : 'not') : (tgt.compareDocumentPosition(el0) & Node.DOCUMENT_POSITION_FOLLOWING ? 'done' : 'not');
+        continue;
+      }
+      if (p === 'duplicate') {
+        const n = Number(c.to) || 1, same = (e) => e && e.tagName === el0.tagName && norm(e.textContent).slice(0, 40) === norm(el0.textContent).slice(0, 40);
+        let k = 0; for (let e = el0.nextElementSibling; same(e) && k < n; e = e.nextElementSibling) k++;
+        props[p] = k >= n ? 'done' : k ? 'partial' : 'not'; continue;
+      }
+      if (p === 'src') { props[p] = base(el0.currentSrc || el0.getAttribute('src')) !== base(c.from) ? 'done' : 'not'; continue; }
+      if (p === 'alt') { props[p] = norm(el0.getAttribute('alt')) === norm(c.to) ? 'done' : 'not'; continue; }
+      if (p === 'html') {
+        const box = document.createElement('div'); box.innerHTML = c.to;
+        const marks = [...box.querySelectorAll('strong, em, a')].map((m) => [m.tagName, norm(m.textContent)]);
+        const got = marks.filter(([tag, txt]) => [...el0.querySelectorAll(tag === 'STRONG' ? 'strong, b' : tag === 'EM' ? 'em, i' : 'a')].some((m) => norm(m.textContent) === txt));
+        const textOk = norm(el0.textContent) === norm(box.textContent);
+        props[p] = textOk && got.length === marks.length ? 'done' : got.length || textOk ? 'partial' : 'not'; continue;
+      }
+      if (p.startsWith('recolor:')) {
+        const from = computed('color', c.from), to = computed('color', c.to), keys = ['color', 'background-color', 'border-top-color'];
+        const all = [el0, ...el0.querySelectorAll('*')].slice(0, 2000).filter((e) => e.getClientRects().length).map((e) => getComputedStyle(e));
+        const left = all.some((cs) => keys.some((k) => cs.getPropertyValue(k) === from)), now = all.some((cs) => keys.some((k) => cs.getPropertyValue(k) === to));
+        props[p] = !left && now ? 'done' : now ? 'partial' : 'not'; continue;
+      }
       let ok;
       // a theme token, measured on :root: the same text, or the same colour or length once the browser reads both
       if (p.startsWith('--')) {
