@@ -125,6 +125,32 @@ for (const p of pages) {
 if (!raw.partial) for (const [t, ps] of Object.entries(byTitle)) if (ps.length > 1) add({ kind: 'SEO', severity: 'high', title: 'Duplicate title across pages', detail: `"${t}"`, pages: ps, expected: 'A unique title per page' });
 if (!raw.partial) for (const [d, ps] of Object.entries(byDesc)) if (ps.length > 1) add({ kind: 'SEO', severity: 'medium', title: `Same meta description on ${ps.length} pages`, detail: `"${d.slice(0, 120)}…"`, pages: ps, expected: 'A description specific to each page' });
 
+// ---------- Mobile: each page narrowed to 375 px in the scan (scan.mjs `mobile`) ----------
+{
+  const mob = pages.filter((p) => p.mobile);
+  const layoutFile = ['app/layout.tsx', 'app/layout.jsx', 'src/app/layout.tsx', 'pages/_document.tsx', 'pages/_app.tsx', 'src/layouts/Layout.astro', 'src/app.html', 'app.vue', 'nuxt.config.ts', 'index.html'].map(inRoot).find((f) => fs.existsSync(path.join(repo, f)));
+  const noVp = mob.filter((p) => !/width\s*=\s*device-width/i.test(p.mobile.viewport || ''));
+  if (noVp.length) add({ kind: 'Mobile', severity: 'high', title: noVp.length === mob.length ? 'No mobile viewport: phones show the desktop page zoomed out' : `No mobile viewport on ${pl(noVp.length, 'page')}`, detail: 'Without width=device-width, phones lay the page out at about 980 px and shrink it: text is tiny and Google rates the page as not mobile-friendly.', pages: noVp.map((p) => p.path), file: layoutFile, hints: grep('name=["\']viewport').slice(0, 1), expected: '<meta name="viewport" content="width=device-width, initial-scale=1"> in the root layout', rule: 'mobile-viewport' });
+  const noZoom = mob.filter((p) => /user-scalable\s*=\s*(no|0)|maximum-scale\s*=\s*(0?\.\d+|1(\.0+)?)\b/i.test(p.mobile.viewport || ''));
+  if (noZoom.length) add({ kind: 'Mobile', severity: 'medium', title: 'Zoom is blocked on mobile', detail: `The viewport says "${noZoom[0].mobile.viewport}". People who need larger text cannot pinch to zoom (WCAG 1.4.4).`, pages: noZoom.map((p) => p.path), file: layoutFile, hints: grep('user-scalable|maximum-scale').slice(0, 1), expected: 'No user-scalable=no and no maximum-scale under 2 in the viewport', rule: 'mobile-zoom' });
+  // Elements reaching past the right edge, grouped by selector across pages.
+  const over = new Map();
+  for (const p of mob) for (const o of p.mobile.overflow || []) { if (!over.has(o.s)) over.set(o.s, { ...o, pages: [] }); const x = over.get(o.s); if (!x.pages.includes(p.path)) x.pages.push(p.path); }
+  for (const o of [...over.values()].sort((a, b) => b.pages.length - a.pages.length).slice(0, 5)) add({ kind: 'Mobile', severity: 'high', title: `The page scrolls sideways on mobile: ${o.s} is ${o.width} px wide`, detail: `At 375 px, this element reaches ${o.right} px${o.text ? ` ("${o.text}")` : ''}: the whole page can be dragged sideways and looks broken.`, pages: o.pages, selector: o.s, hints: hintsFor(o.s), expected: 'Fits in 375 px: max-width: 100%, flex-wrap, a smaller fixed width under a breakpoint, or overflow-x: auto on the element that must scroll (a table, a code block)', rule: 'mobile-overflow' });
+  // Tap targets too small and too close to another one.
+  const taps = new Map();
+  for (const p of mob) for (const t of p.mobile.small || []) { if (!taps.has(t.s)) taps.set(t.s, { ...t, pages: [], n: 0 }); const x = taps.get(t.s); x.n++; if (!x.pages.includes(p.path)) x.pages.push(p.path); }
+  const tapList = [...taps.values()].sort((a, b) => b.pages.length - a.pages.length);
+  for (const t of tapList.slice(0, 6)) add({ kind: 'Mobile', severity: 'medium', title: `Tap target too small: ${t.s} is ${t.w}×${t.h} px`, detail: `${t.n > t.pages.length ? `${t.n} of them. ` : ''}${t.text ? `"${t.text}". ` : ''}Under 24×24 px with another target next to it: on a phone, people tap the wrong one.`, pages: t.pages, selector: t.s, hints: hintsFor(t.s), expected: 'At least 24×24 px (44×44 px is better), or 24 px of space around it: padding or min-height / min-width', rule: 'tap-target' });
+  // Legible text: Lighthouse's rule, at least 60% of the page's text in 12 px or more.
+  const tinyPages = mob.filter((p) => p.mobile.textChars > 200 && p.mobile.tinyChars / p.mobile.textChars > 0.4);
+  if (tinyPages.length) {
+    const els = new Map(); for (const p of tinyPages) for (const e of p.mobile.tiny || []) { const x = els.get(e.s) || { ...e, chars: 0 }; x.chars += e.chars; els.set(e.s, x); }
+    const top = [...els.values()].sort((a, b) => b.chars - a.chars);
+    add({ kind: 'Mobile', severity: 'medium', title: `Most of the text is under 12 px on mobile (${pl(tinyPages.length, 'page')})`, detail: `More than 40% of the text is smaller than 12 px at 375 px wide. Mostly: ${top.slice(0, 3).map((e) => `${e.s} (${e.size})`).join(', ')}.`, pages: tinyPages.map((p) => p.path), selector: top[0]?.s, hints: hintsFor(top[0]?.s), expected: 'Body text of 16 px on mobile, nothing under 12 px', rule: 'small-text' });
+  }
+}
+
 // ---------- Indexing: what search engines are told, and whether it holds ----------
 const site = raw.site || {};
 const checked = site.checked || {};

@@ -221,12 +221,14 @@ if (kind === 'review') {
     if (si?.tried && process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TOKEN) await fetch(process.env.PAGEWISE_API_URL.replace(/\/$/, '') + '/api/signin-status', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + process.env.PAGEWISE_TOKEN }, body: JSON.stringify({ ok: !si.error, pages: si.pages || 0, error: si.error || null, branch: process.env.CALQUE_BRANCH || null, views: si.views || 0, viewsMissing: si.viewsMissing || 0, hashNav: si.hashNav || [] }) });
   } catch {}
   const { review } = await import('./review.mjs');
-  await review({ data, site, prodSite, only, repo, out, event });
+  const verdict = await review({ data, site, prodSite, only, repo, out, event });
+  // The pull request gate fails the run only after everything is saved (staging, signed-in pages).
+  const done = () => { if (verdict?.fail) { console.error(`Calque: check failed, the branch adds ${verdict.blocking.length} new ${verdict.gate === 'any' ? '' : 'high-severity '}issue(s). See the review on the pull request.`); process.exit(1); } process.exit(0); };
   // The staging branch: everything this review scanned is stored in the staging environment (its own project).
   if (stagingToken) {
     const ok = await upload(data, { ...meta, environment: 'Staging', partial: !!only, routes: only ? [...only] : null }, only, stagingToken);
     console.log(ok ? 'Calque: staging environment updated.' : 'Calque: could not update the staging environment.');
-    process.exit(0);
+    done();
   }
   // Signed-in pages exist only on previews: they are kept in Calque as their own pages, apart from production's.
   const signed = Object.entries(data.pages).filter(([, p]) => p.signedIn);
@@ -235,7 +237,7 @@ if (kind === 'review') {
     const sub = { ...data, pages: Object.fromEntries(signed), issues: data.issues.filter((i) => i.pages.some((p) => paths.has(p))).map((i) => ({ ...i, pages: i.pages.filter((p) => paths.has(p)) })) };
     await upload(sub, { ...meta, partial: true, routes: [...new Set(signed.map(([, p]) => p.route))], environment: 'Preview (signed in)' }, paths);
   }
-  process.exit(0);
+  done();
 }
 
 const API_SET = process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TOKEN;
@@ -291,7 +293,7 @@ async function upload(data, meta, only, token = process.env.PAGEWISE_TOKEN) {
   console.log('Calque: report stored (scan ' + scanId + '). Uploading snapshots…');
   // Snapshots and stylesheets go straight to storage with one-time tokens; Calque only records where they landed.
   const { put } = await import('@vercel/blob');
-  const pool = async (items, fn) => { let i = 0; await Promise.all(Array.from({ length: 8 }, async () => { while (i < items.length) await fn(items[i++]); })); };
+  const pool = async (items, fn) => { let i = 0; await Promise.all(Array.from({ length: 16 }, async () => { while (i < items.length) await fn(items[i++]); })); };
   const cssUrl = {};
   await pool(Object.entries(css || {}), async ([hash, u]) => {
     try { cssUrl[hash] = (await put(u.pathname, fs.readFileSync(path.join(out, 'css', hash + '.css')), { access: 'public', token: u.clientToken, contentType: 'text/css', addRandomSuffix: false, allowOverwrite: true })).url; }
@@ -329,7 +331,7 @@ async function upload(data, meta, only, token = process.env.PAGEWISE_TOKEN) {
   const { diffBlocks, blocksOf } = await import('./changes.mjs');
   const changes = [];
   if (before?.pages) {
-    const pool = async (items, fn) => { let i = 0; await Promise.all(Array.from({ length: 8 }, async () => { while (i < items.length) await fn(items[i++]); })); };
+    const pool = async (items, fn) => { let i = 0; await Promise.all(Array.from({ length: 16 }, async () => { while (i < items.length) await fn(items[i++]); })); };
     await pool(Object.keys(data.pages), async (pagePath) => {
       const prev = before.pages[pagePath], cur = captures[pagePath];
       if (!cur) return;

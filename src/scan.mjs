@@ -151,7 +151,8 @@ async function worker(list = queue, ctx = browser, cookies = null) {
       const prev = PREV[q.path];
       if (REUSE && fp && prev?.fp === fp && prev.blocks && prev.at && Date.now() - Date.parse(prev.at) < REUSE_MAX_AGE) {
         const file = await fetch(prev.blocks, { signal: AbortSignal.timeout(15000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-        if (file && !Array.isArray(file) && file.result) {
+        // a result saved before the mobile checks existed is rendered again once, so every page gets them
+        if (file && !Array.isArray(file) && file.result && ('mobile' in file.result || file.result.sameTemplate)) {
           fs.mkdirSync(path.join(outDir, 'blocks'), { recursive: true }); fs.writeFileSync(path.join(outDir, 'blocks', id + '.json'), JSON.stringify(file));
           results.push({ ...file.result, ...q, id, fp, reused: prev, snapshot: false, image: false, rawHtml: servedHtml, editCheck: undefined });
           process.stdout.write('=');
@@ -350,7 +351,8 @@ async function worker(list = queue, ctx = browser, cookies = null) {
           const cs = getComputedStyle(el); if (cs.visibility === 'hidden' || cs.display === 'none' || +cs.opacity === 0) continue;
           const text = (el.innerText || el.getAttribute('alt') || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 600);
           const look = [cs.color, cs.backgroundColor, cs.fontSize, cs.fontWeight, cs.fontFamily.split(',')[0], cs.borderRadius, cs.borderTopWidth, cs.borderTopColor, cs.paddingTop, cs.paddingLeft, cs.gap, cs.boxShadow, el.tagName === 'IMG' ? '' : Math.round(r.width / 12), el.tagName === 'IMG' ? '' : Math.round(r.height / 12), stable(el.getAttribute('src')), stable(el.getAttribute('href'))].join('|');
-          out.push([path(el), hash(el.tagName + '|' + text + '|' + look), hash(el.tagName + '|' + text)]);
+          // the text itself (clipped) too, for the viewer's word diff in Changes
+          out.push([path(el), hash(el.tagName + '|' + text + '|' + look), hash(el.tagName + '|' + text), text.slice(0, 300)]);
         }
         return out;
       }).catch(() => []);
@@ -390,6 +392,74 @@ async function worker(list = queue, ctx = browser, cookies = null) {
         return r.violations.map((v) => ({ id: v.id, impact: v.impact, help: v.help, count: v.nodes.length, targets: v.nodes.slice(0, 3).map((n) => n.target.join(' ')), nodes: v.nodes.slice(0, 8).map((n) => ({ t: n.target.join(' '), s: (n.failureSummary || '').split('\n').slice(0, 2).join(' ') })), sample: v.nodes[0]?.failureSummary?.split('\n').slice(0, 2).join(' ') }));
       }, !!q.sameTemplate);
       t.axe = Date.now() - t0 - t.load - t.read;
+      // Mobile: the same tab narrowed to 375 px, without reloading (media queries apply at once, and sites listening to
+      // resize follow), so it costs a layout and a measure, not a second render. Pages of a dynamic route share their
+      // template: only the first one is measured. The window goes back to 1280 px before the snapshot.
+      let mobile = null;
+      if (!q.sameTemplate) {
+        try {
+          await page.setViewport({ width: 375, height: 800, deviceScaleFactor: 1 });
+          await new Promise((r) => setTimeout(r, 400));
+          mobile = await page.evaluate(() => {
+            const W = innerWidth;
+            const part = (e) => e.tagName.toLowerCase() + (e.id && !/\d{3}|:/.test(e.id) ? '#' + CSS.escape(e.id) : [...e.classList].filter((c) => !/[:[\]/()!]/.test(c)).slice(0, 2).map((c) => '.' + CSS.escape(c)).join(''));
+            const sel = (el) => (el.parentElement && el.parentElement !== document.body ? part(el.parentElement) + ' > ' : '') + part(el);
+            const shown = (cs) => cs.display !== 'none' && cs.visibility !== 'hidden' && +cs.opacity !== 0;
+            const txt = (el) => (el.innerText || el.getAttribute('aria-label') || el.getAttribute('alt') || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+            // Horizontal scroll: the outermost elements that reach past the right edge, unless an ancestor clips them.
+            const clipped = (el) => { for (let n = el.parentElement; n; n = n.parentElement) { const cs = getComputedStyle(n); if (/hidden|auto|scroll|clip/.test(cs.overflowX) && n.getBoundingClientRect().right <= W + 1) return true; if (/hidden|clip/.test(cs.overflowX) && (n === document.body || n === document.documentElement)) return true; } return false; };
+            const overflow = [];
+            const scrollW = Math.max(document.documentElement.scrollWidth, document.body.scrollWidth);
+            if (scrollW > W + 1) {
+              let k = 0;
+              for (const el of document.body.querySelectorAll('*')) {
+                if (++k > 5000 || overflow.length >= 6) break;
+                const r = el.getBoundingClientRect(); if (r.right <= W + 1 || !r.width || !r.height) continue;
+                const cs = getComputedStyle(el); if (!shown(cs) || cs.position === 'fixed') continue;
+                const pr = el.parentElement && el.parentElement !== document.body ? el.parentElement.getBoundingClientRect() : null;
+                if (pr && pr.right > W + 1) continue; // its parent is the one reaching out
+                if (clipped(el)) continue;
+                overflow.push({ s: sel(el), right: Math.round(r.right), width: Math.round(r.width), text: txt(el) });
+              }
+            }
+            // Tap targets under 24×24 px (WCAG 2.5.8) with another target within 12 px of their centre; links inside a
+            // sentence are exempt (WCAG's inline exception).
+            const targets = [];
+            for (const el of document.querySelectorAll('a[href], button, input:not([type=hidden]), select, textarea, summary, [role=button], [role=link], [role=checkbox], [role=tab]')) {
+              if (targets.length > 600) break;
+              const r = el.getBoundingClientRect(); if (!r.width || !r.height) continue;
+              const cs = getComputedStyle(el); if (!shown(cs) || el.closest('[aria-hidden="true"], [inert]')) continue;
+              if (el.tagName === 'A' && cs.display === 'inline') { const par = (el.parentElement?.innerText || '').trim().length; if (par > (el.innerText || '').length + 20) continue; }
+              targets.push({ el, r });
+            }
+            const small = [];
+            for (const t of targets) {
+              const { r } = t; if (r.width >= 24 && r.height >= 24) continue;
+              const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+              // WCAG 2.5.8: a 24 px circle on its centre must not touch another target, nor the circle of another small one
+              const near = targets.some((o) => { if (o === t || o.el.contains(t.el) || t.el.contains(o.el)) return false; if (o.r.width < 24 || o.r.height < 24) return Math.hypot(o.r.left + o.r.width / 2 - cx, o.r.top + o.r.height / 2 - cy) < 24; const dx = Math.max(o.r.left - cx, 0, cx - o.r.right), dy = Math.max(o.r.top - cy, 0, cy - o.r.bottom); return Math.hypot(dx, dy) < 12; });
+              if (near) small.push({ s: sel(t.el), w: Math.round(r.width), h: Math.round(r.height), text: txt(t.el) });
+            }
+            // Legible text (Lighthouse's rule): at least 60% of the text in 12 px or more.
+            let all = 0, tiny = 0; const tinyEls = new Map();
+            const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+            for (let nd = walk.nextNode(), k = 0; nd && k < 20000; nd = walk.nextNode(), k++) {
+              const t = nd.textContent.trim(); if (!t) continue;
+              const el = nd.parentElement; if (!el || el.closest('script, style, noscript, svg, [aria-hidden="true"]')) continue;
+              const cs = getComputedStyle(el); if (!shown(cs)) continue;
+              const r = el.getBoundingClientRect(); if (!r.width || !r.height) continue;
+              all += t.length;
+              const fs = parseFloat(cs.fontSize);
+              if (fs < 12) { tiny += t.length; const key = sel(el); const e = tinyEls.get(key) || { s: key, size: cs.fontSize, chars: 0, text: t.slice(0, 40) }; e.chars += t.length; tinyEls.set(key, e); }
+            }
+            const vp = document.querySelector('meta[name="viewport"]')?.getAttribute('content') || null;
+            return { scrollW, overflow, small: small.slice(0, 12), smallCount: small.length, textChars: all, tinyChars: tiny, tiny: [...tinyEls.values()].sort((a, b) => b.chars - a.chars).slice(0, 6), viewport: vp };
+          });
+        } catch { mobile = null; }
+        await page.setViewport({ width: 1280, height: 800, deviceScaleFactor: 1 });
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      t.mobile = Date.now() - t0 - t.load - t.read - t.axe;
       // Page snapshot: the DOM as the browser built it, without scripts, with its stylesheets kept aside (shared
       // across pages). The viewer renders it in a sandboxed iframe. Pages with canvas or video, which a snapshot
       // cannot show, also get an image capture.
@@ -414,7 +484,7 @@ async function worker(list = queue, ctx = browser, cookies = null) {
         // The scan runs with reduced motion (final states, no animations); the viewer's frame does not, so the
         // reduced-motion rules are made unconditional and the motion-only ones dropped.
         const fixVh = (t) => t.replace(/(-?\d*\.?\d+)(?:s|l|d)?vh\b/g, (m, n) => `${+(n * vh / 100).toFixed(2)}px`)
-          .replace(/\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)/gi, '(min-width:0px)').replace(/\(\s*prefers-reduced-motion\s*:\s*no-preference\s*\)/gi, '(max-width:-1px)');
+          .replace(/\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)/gi, '(min-width:0.01px)').replace(/\(\s*prefers-reduced-motion\s*:\s*no-preference\s*\)/gi, '(max-width:-1px)');
         doc.querySelectorAll('[style*="vh"]').forEach((n) => n.setAttribute('style', fixVh(n.getAttribute('style'))));
         doc.querySelectorAll('style').forEach((n) => { n.textContent = fixVh(n.textContent); });
         doc.querySelectorAll('script, noscript, iframe, link[rel=preload], link[rel=modulepreload], link[rel=prefetch]').forEach((n) => n.remove());
@@ -436,13 +506,13 @@ async function worker(list = queue, ctx = browser, cookies = null) {
         if (fullH > MAX_CAPTURE_HEIGHT) shot.clip = { x: 0, y: 0, width: 1280, height: MAX_CAPTURE_HEIGHT }; else shot.fullPage = true;
         await page.screenshot(shot);
       }
-      t.capture = Date.now() - t0 - t.load - t.read - t.axe; t.total = Date.now() - t0;
+      t.capture = Date.now() - t0 - t.load - t.read - t.axe - t.mobile; t.total = Date.now() - t0;
       const hdr = resp?.headers() || {};
       const cookies = [];
       try { for (const c of (await cdp.send('Network.getAllCookies')).cookies) { const k = c.name + '@' + c.domain; if (seenCookies.has(k)) continue; seenCookies.add(k); cookies.push({ name: c.name, domain: c.domain, secure: c.secure, httpOnly: c.httpOnly, sameSite: c.sameSite || null, session: c.session, days: c.expires > 0 ? Math.round((c.expires * 1000 - Date.now()) / 864e5) : 0 }); } } catch {}
       const sec = Object.fromEntries(['strict-transport-security', 'content-security-policy', 'content-security-policy-report-only', 'x-frame-options', 'x-content-type-options', 'referrer-policy', 'permissions-policy', 'access-control-allow-origin', 'access-control-allow-credentials', 'server', 'x-powered-by'].map((h) => [h, hdr[h] || null]));
       const hops = resp ? resp.request().redirectChain().map((r) => r.url()) : [];
-      const result = { ...q, id, fp, blocks: blocks.length, status: resp?.status() ?? 0, finalPath, redirected: finalPath !== q.path.split('#')[0], xRobots: hdr['x-robots-tag'] || null, hops, headers: sec, cookies, ...data, ...extra, axe, editCheck, timing: t, capturedHeight: Math.min(fullH, MAX_CAPTURE_HEIGHT), snapshot: true, image: snap.needsImage };
+      const result = { ...q, id, fp, blocks: blocks.length, status: resp?.status() ?? 0, finalPath, redirected: finalPath !== q.path.split('#')[0], xRobots: hdr['x-robots-tag'] || null, hops, headers: sec, cookies, ...data, ...extra, axe, mobile, editCheck, timing: t, capturedHeight: Math.min(fullH, MAX_CAPTURE_HEIGHT), snapshot: true, image: snap.needsImage };
       // Block file: the hashes for change detection, plus this page's result so an unchanged page can reuse it.
       const { rawHtml: _omit, ...keep } = result;
       fs.mkdirSync(path.join(outDir, 'blocks'), { recursive: true });
@@ -456,6 +526,16 @@ async function worker(list = queue, ctx = browser, cookies = null) {
   }
   await page.close();
 }
+// Sitemap URLs do not depend on the rendered pages: they are checked while the browser renders (8 at a time beside the
+// tabs), instead of after it. Same requests, same results; the link check below only waits for what is left.
+const preProbe = new Map(); let preStop = false;
+(async () => {
+  if (ONLY) return;
+  const rendered = new Set(queue.map((x) => x.path));
+  const list = [...new Set([...unmatched, ...[...byRoute.values()].flatMap((r) => r.sitemapUrls)])].filter((p) => !rendered.has(p)).slice(0, 6000);
+  let k = 0;
+  await Promise.all(Array.from({ length: 8 }, async () => { while (k < list.length && !preStop) { const p = list[k++]; const pr = probe(p, true).catch(() => ({ status: 0, chain: [] })); preProbe.set(p, pr); await pr.catch(() => {}); } }));
+})().catch(() => {});
 await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
 
 // Signed-in pages (optional): with a test account the user gave, on a preview or staging only. Sign in once, follow the
@@ -591,14 +671,14 @@ async function headOf(res) {
   rd.cancel().catch(() => {});
   return t.split(/<\/head>/i)[0];
 }
-const metaOf = (h) => {
+function metaOf(h) { // a declaration, so the sitemap pre-check can call probe() before this line runs
   const tags = h.match(/<(meta|link)\b[^>]*>/gi) || [];
   const attr = (t, a) => (t.match(new RegExp(`\\b${a}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i')) || [])
     .slice(2).find((x) => x !== undefined);
   const robots = tags.filter((t) => /^<meta/i.test(t) && /^(robots|googlebot)$/i.test(attr(t, 'name') || '')).map((t) => attr(t, 'content') || '').join(', ');
   const canon = tags.find((t) => /^<link/i.test(t) && /(^|\s)canonical(\s|$)/i.test(attr(t, 'rel') || ''));
   return { robots: robots || undefined, canonical: canon ? attr(canon, 'href') : undefined };
-};
+}
 async function probe(p, read) {
   const chain = []; let url = origin + p, res;
   for (let hop = 0; hop < 6; hop++) {
@@ -618,9 +698,10 @@ async function probe(p, read) {
 }
 const checked = {};
 const tProbe = Date.now();
+preStop = true; // the rest is checked here, once
 { const list = [...toCheck.keys()].slice(0, 6000); let k = 0;
   if (toCheck.size > list.length) console.log(`Indexing check: ${toCheck.size} URLs, the first ${list.length} were checked.`);
-  await Promise.all(Array.from({ length: 16 }, async () => { while (k < list.length) { const p = list[k++]; const c = toCheck.get(p); checked[p] = { ...(await probe(p, c.fromSitemap)), fromSitemap: c.fromSitemap, route: c.route, from: [...c.from].slice(0, 20) }; } })); }
+  await Promise.all(Array.from({ length: 16 }, async () => { while (k < list.length) { const p = list[k++]; const c = toCheck.get(p); checked[p] = { ...(await ((c.fromSitemap && preProbe.get(p)) || probe(p, c.fromSitemap))), fromSitemap: c.fromSitemap, route: c.route, from: [...c.from].slice(0, 20) }; } })); }
 
 // Share previews: each Open Graph / X image is fetched once, reading only its first bytes for the dimensions.
 function imageSize(b) {
@@ -737,7 +818,7 @@ for (const href of sheetUrls) {
     // For snapshots only: vh frozen to the 800px scan viewport, since the viewer's frame is as tall as the page.
     // Reduced motion, as during the scan: those rules made unconditional, motion-only ones dropped.
     const forSnap = abs.replace(/(-?\d*\.?\d+)(?:s|l|d)?vh\b/g, (m, n) => `${+(n * 8).toFixed(2)}px`)
-      .replace(/\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)/gi, '(min-width:0px)').replace(/\(\s*prefers-reduced-motion\s*:\s*no-preference\s*\)/gi, '(max-width:-1px)');
+      .replace(/\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)/gi, '(min-width:0.01px)').replace(/\(\s*prefers-reduced-motion\s*:\s*no-preference\s*\)/gi, '(max-width:-1px)');
     const hash = createHash('sha1').update(forSnap).digest('hex').slice(0, 16);
     fs.writeFileSync(path.join(outDir, 'css', hash + '.css'), forSnap);
     cssMap[href] = hash;

@@ -80,7 +80,7 @@ export async function review({ data, site, prodSite, only, repo, out, event }) {
     impacted.sort((a, b) => a.path.localeCompare(b.path));
   }
   // Issues: new on the preview, and production issues this branch no longer has on the pages it checked.
-  const known = new Set((base?.issues || []).map((i) => i.fingerprint));
+  const known = new Set([...(base?.issues || []).map((i) => i.fingerprint), ...(base?.kept || [])]);
   const fresh = data.issues.filter((i) => !known.has(i.fingerprint));
   const mine = new Set(data.issues.map((i) => i.fingerprint));
   // Production-only checks (security headers, robots and sitemap domain, privacy link…) do not run on a preview, so
@@ -116,8 +116,14 @@ export async function review({ data, site, prodSite, only, repo, out, event }) {
   }
   if (fixed.length) md += `<details><summary><b>${fixed.length} production issue(s) gone on this branch</b></summary>\n\n${fixed.slice(0, 25).map((i) => `- ${i.kind} · ${i.title}`).join('\n')}\n\n</details>\n\n`;
   md += `<sub>Read-only check by [Calque](https://github.com/Unmake-io/calque-action): it reads the code and the preview, never changes them. Full report: the run's \`calque-report\` artifact.</sub>\n`;
-  fs.writeFileSync(path.join(out, 'review.json'), JSON.stringify({ site, prodSite, fresh, fixed: fixed.map((i) => i.fingerprint) }, null, 1));
-  return publish(md, event, out);
+  // Pull request gate (set in Calque): new issues at the chosen severity fail the run, so the check turns red.
+  const gate = base?.project?.review_gate || 'off';
+  const blocking = gate === 'off' ? [] : fresh.filter((i) => gate === 'any' || i.severity === 'high');
+  if (blocking.length) md = md.replace(/(### Calque review\n\n)/, `$1> [!CAUTION]\n> **Calque check failed:** this branch adds ${blocking.length} ${gate === 'any' ? '' : 'high-severity '}issue${blocking.length > 1 ? 's' : ''} that production does not have. Fix ${blocking.length > 1 ? 'them' : 'it'} on the branch, or, if it is on purpose, keep it in Calque ("Keep as it is"), then run the check again.\n\n`);
+  else if (gate !== 'off') md = md.replace(/(### Calque review\n\n)/, `$1Calque check passed: no new ${gate === 'any' ? '' : 'high-severity '}issue.\n\n`);
+  fs.writeFileSync(path.join(out, 'review.json'), JSON.stringify({ site, prodSite, fresh, fixed: fixed.map((i) => i.fingerprint), gate, blocking: blocking.map((i) => i.fingerprint) }, null, 1));
+  await publish(md, event, out);
+  return { gate, fail: blocking.length > 0, blocking };
 }
 
 async function publish(md, event, out) {
