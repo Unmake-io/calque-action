@@ -71,7 +71,7 @@ async function sitemapUrls(u, seen = new Set()) {
   seen.add(u);
   let xml = '';
   try { xml = await (await fetch(here(u), fetchOpts)).text(); } catch { return []; }
-  const locs = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1].trim());
+  const locs = [...xml.matchAll(/<loc>\s*(?:<!\[CDATA\[)?([^<\]]+?)(?:\]\]>)?\s*<\/loc>/gi)].map((m) => m[1].trim()); // CDATA: All in One SEO (WordPress)
   if (/<sitemapindex/.test(xml)) {
     const all = [];
     for (const l of locs) all.push(...(await sitemapUrls(l, seen)));
