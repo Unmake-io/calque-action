@@ -540,7 +540,7 @@ const preProbe = new Map(); let preStop = false;
   const rendered = new Set(queue.map((x) => x.path));
   const list = [...new Set([...unmatched, ...[...byRoute.values()].flatMap((r) => r.sitemapUrls)])].filter((p) => !rendered.has(p)).slice(0, 6000);
   let k = 0;
-  await Promise.all(Array.from({ length: 8 }, async () => { while (k < list.length && !preStop) { const p = list[k++]; const pr = probe(p, true).catch(() => ({ status: 0, chain: [] })); preProbe.set(p, pr); await pr.catch(() => {}); } }));
+  await Promise.all(Array.from({ length: sameHost ? 1 : 8 }, async () => { while (k < list.length && !preStop) { const p = list[k++]; const pr = probe(p, true).catch(() => ({ status: 0, chain: [] })); preProbe.set(p, pr); await pr.catch(() => {}); } }));
 })().catch(() => {});
 await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
 
@@ -707,7 +707,7 @@ const tProbe = Date.now();
 preStop = true; // the rest is checked here, once
 { const list = [...toCheck.keys()].slice(0, 6000); let k = 0;
   if (toCheck.size > list.length) console.log(`Indexing check: ${toCheck.size} URLs, the first ${list.length} were checked.`);
-  await Promise.all(Array.from({ length: 16 }, async () => { while (k < list.length) { const p = list[k++]; const c = toCheck.get(p); checked[p] = { ...(await ((c.fromSitemap && preProbe.get(p)) || probe(p, c.fromSitemap))), fromSitemap: c.fromSitemap, route: c.route, from: [...c.from].slice(0, 20) }; } })); }
+  await Promise.all(Array.from({ length: sameHost ? 2 : 16 }, async () => { while (k < list.length) { const p = list[k++]; const c = toCheck.get(p); checked[p] = { ...(await ((c.fromSitemap && preProbe.get(p)) || probe(p, c.fromSitemap))), fromSitemap: c.fromSitemap, route: c.route, from: [...c.from].slice(0, 20) }; } })); }
 
 // Share previews: each Open Graph / X image is fetched once, reading only its first bytes for the dimensions.
 function imageSize(b) {

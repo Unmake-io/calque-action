@@ -3,7 +3,11 @@
 // seconds. GitHub runners share datacenter addresses, which edge protections sometimes challenge for a few minutes.
 const API = (process.env.PAGEWISE_API_URL || process.env.CALQUE_API_URL || '').replace(/\/$/, '');
 const raw = globalThis.fetch;
-const WAITS = [15000, 45000, 120000];
+// A scan of the API's own host (Calque scanning getcalque.com) has just sent that host every page from this runner, so
+// its traffic protection can keep the runner out for longer than three minutes (29 Nov 2026: the upload was turned away
+// after every production deploy). Two more waits then, about 15 minutes in all, before the Supabase fallback.
+const own = (() => { try { return new URL(process.env.PAGEWISE_SITE_URL || '').host === new URL(API).host; } catch { return false; } })();
+const WAITS = own ? [15000, 45000, 120000, 300000, 420000] : [15000, 45000, 120000];
 if (API && !raw.__calque) {
   const patched = async (input, init = {}) => {
     const url = typeof input === 'string' ? input : input?.url || String(input);
