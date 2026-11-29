@@ -267,6 +267,46 @@ if (weakCookies.length && isProd) add({ kind: 'Security', severity: 'low', title
 const home = live0.find((p) => p.path === '/');
 if (home && isProd && !(home.legal || []).some((l) => /privacy|confidentialit|datenschutz|privacidad/i.test(l.text + ' ' + l.href))) add({ kind: 'Security', severity: 'medium', title: 'No privacy policy link on the home page', detail: 'Visitors (and the GDPR) expect it one click away, usually in the footer.', pages: ['/'], file: routeInfo.get('/')?.file, expected: 'A privacy policy link in the footer of every page', rule: 'privacy-link' });
 
+// Dependencies with published vulnerabilities (lockfile against OSV.dev): one issue per critical or high package, the
+// rest grouped. The fix is an upgrade of that package, in the lockfile Calque read.
+if (S.deps?.vulnerable?.length) {
+  const lockLine = (name) => { try { const pat = [`"node_modules/${name}"`, `${name}@`, `"${name}`].find((p) => { try { execFileSync('grep', ['-qF', p, S.deps.file], { cwd: repo }); return true; } catch { return false; } }) || name; const out = execFileSync('grep', ['-nF', '-m1', pat, S.deps.file], { cwd: repo, encoding: 'utf8' }).split('\n')[0]; const [n, ...rest] = out.split(':'); return [{ file: S.deps.file, line: Number(n), code: rest.join(':').trim().slice(0, 140) }]; } catch { return [{ file: S.deps.file }]; } };
+  const pkgFile = fs.existsSync(path.join(repo, inRoot('package.json'))) ? inRoot('package.json') : 'package.json';
+  const ids = (v) => v.vulns.slice(0, 3).map((x) => x.id).join(', ') + (v.vulns.length > 3 ? ` and ${v.vulns.length - 3} more` : '');
+  const upgrade = (v) => v.fixed ? `${v.name} ${v.fixed} or later${v.direct ? ` in ${pkgFile}` : ` (it comes with another package: update that one, or add an override for ${v.name})`}, then reinstall so ${S.deps.file} changes` : `No fixed version yet: check ${v.vulns[0].id} for a workaround, or replace ${v.name}`;
+  const big = S.deps.vulnerable.filter((v) => v.severity === 'critical' || v.severity === 'high').slice(0, 10);
+  for (const v of big) add({ kind: 'Security', severity: 'high', title: `${v.name} ${v.version} has a ${v.severity === 'critical' ? 'critical' : 'serious'} known vulnerability`, detail: `${ids(v)}${v.vulns[0].summary ? `: ${v.vulns[0].summary}` : ''}. ${v.direct ? 'Your project depends on it directly.' : 'It is installed by another package.'} Source: OSV.dev.`, pages: ['/'], hints: lockLine(v.name), file: v.direct ? pkgFile : S.deps.file, expected: upgrade(v), rule: 'dep-vulnerable', selector: v.name });
+  const rest = S.deps.vulnerable.filter((v) => !big.includes(v));
+  if (rest.length) add({ kind: 'Security', severity: rest.some((v) => v.severity !== 'low') ? 'medium' : 'low', title: `${pl(rest.length, 'package')} with known vulnerabilities of lower severity`, detail: rest.slice(0, 8).map((v) => `${v.name} ${v.version} (${v.vulns[0].id}${v.fixed ? `, fixed in ${v.fixed}` : ''})`).join(' · ') + (rest.length > 8 ? ` and ${rest.length - 8} more` : '') + '. Source: OSV.dev.', pages: ['/'], hints: lockLine(rest[0].name), file: S.deps.file, expected: 'Upgrade each package to its fixed version (npm update, or the matching command of your package manager), then reinstall', rule: 'dep-vulnerable-minor' });
+}
+// Data anyone can read with the public key the site ships: row counts only, never the rows.
+for (const d of S.openData || []) {
+  if (d.kind === 'supabase' && d.open?.length) {
+    const hint = grep('createClient|supabase\\.from\\(').slice(0, 1);
+    const sens = d.open.filter((t) => t.sensitive), other = d.open.filter((t) => !t.sensitive);
+    for (const t of sens.slice(0, 6)) add({ kind: 'Security', severity: 'high', title: `Table ${t.table} is readable by anyone`, detail: `With the public key in the site's code, anyone can read its ${t.rows.toLocaleString('en-US')} row${t.rows === 1 ? '' : 's'} without signing in (Calque only asked for the count). Row Level Security is off, or a policy allows everyone.`, pages: ['/'], hints: hint, expected: `Row Level Security on for public.${t.table}, with policies that only return a signed-in user's own rows (for example using auth.uid())`, rule: 'open-table', selector: t.table });
+    if (other.length) add({ kind: 'Security', severity: 'medium', title: `${pl(other.length, 'table')} readable by anyone: ${other.slice(0, 4).map((t) => t.table).join(', ')}${other.length > 4 ? '…' : ''}`, detail: `Anyone can read ${other.map((t) => `${t.table} (${t.rows.toLocaleString('en-US')} rows)`).slice(0, 6).join(', ')} with the public key, without signing in. Fine for public content (posts, plans); not for anything private.`, pages: ['/'], hints: hint, expected: 'Row Level Security on for each table, with a read policy only where the content is meant to be public', rule: 'open-tables', selector: other.map((t) => t.table).join(',') });
+  }
+  if (d.kind === 'firebase' && d.open) add({ kind: 'Security', severity: 'high', title: 'Firebase Realtime Database is readable by anyone', detail: `${d.url} answers without signing in${d.keys?.length ? ` (top-level keys: ${d.keys.join(', ')})` : ''}. Calque only read the key names.`, pages: ['/'], hints: grep('databaseURL').slice(0, 1), expected: 'Database rules with ".read": "auth != null" (or narrower), never true at the root', rule: 'open-firebase' });
+}
+// Certificate expiry (hosts that renew by themselves never come close)
+if (S.cert?.validTo && isProd) {
+  const days = Math.floor((Date.parse(S.cert.validTo) - Date.now()) / 864e5);
+  if (days < 21) add({ kind: 'Security', severity: days < 7 ? 'high' : 'medium', title: days < 0 ? 'The HTTPS certificate has expired' : `The HTTPS certificate expires in ${pl(days, 'day')}`, detail: `Valid until ${S.cert.validTo.slice(0, 10)}${S.cert.issuer ? `, issued by ${S.cert.issuer}` : ''}. Browsers block the site once it expires.`, pages: ['/'], expected: 'A renewed certificate (automatic renewal on, or renew it with your host or registrar)', rule: 'cert-expiry' });
+}
+// Email authentication of the domain that receives mail
+if (S.email && isProd) {
+  const where = `DNS records of ${S.email.domain} (your registrar or DNS host)`;
+  if (!S.email.spf) add({ kind: 'Security', severity: 'medium', title: `No SPF record for ${S.email.domain}`, detail: `Without SPF, anyone can send email that claims to come from @${S.email.domain}, and your own mail is more likely to land in spam.`, pages: ['/'], expected: `A TXT record on ${S.email.domain}: v=spf1 include:<your email provider> -all (set in the ${where})`, rule: 'spf-missing' });
+  if (!S.email.dmarc) add({ kind: 'Security', severity: 'medium', title: `No DMARC record for ${S.email.domain}`, detail: 'DMARC tells mail servers what to do with email that fails SPF or DKIM: without it, spoofed email from your domain is delivered.', pages: ['/'], expected: `A TXT record on _dmarc.${S.email.domain}: v=DMARC1; p=quarantine; rua=mailto:<your address> (set in the ${where})`, rule: 'dmarc-missing' });
+  else if (S.email.dmarcPolicy === 'none') add({ kind: 'Security', severity: 'low', title: `DMARC only monitors for ${S.email.domain} (p=none)`, detail: 'Spoofed email from your domain is still delivered; p=none is meant for a first few weeks of reports.', pages: ['/'], expected: `p=quarantine, then p=reject, on _dmarc.${S.email.domain} once the reports show your own mail passes`, rule: 'dmarc-none' });
+}
+if (S.securityTxt && !S.securityTxt.found && isProd) add({ kind: 'Security', severity: 'low', title: 'No security.txt', detail: 'Researchers who find a vulnerability have no published way to reach you (RFC 9116).', pages: ['/'], file: inRoot(fs.existsSync(path.join(repo, inRoot('public'))) ? 'public/.well-known/security.txt' : 'static/.well-known/security.txt'), expected: 'A /.well-known/security.txt with Contact: mailto:<address> and Expires: <date within a year>', rule: 'security-txt' });
+{ // CDN files without Subresource Integrity, grouped by file
+  const bySrc = new Map(); for (const p of pages) for (const u of p.perf?.noSri || []) (bySrc.get(u) || bySrc.set(u, []).get(u)).push(p.path);
+  if (bySrc.size) { const first = [...bySrc.keys()][0]; add({ kind: 'Security', severity: 'low', title: `${pl(bySrc.size, 'file')} from a public CDN without integrity check`, detail: [...bySrc.keys()].slice(0, 4).join(' · ') + '. If the CDN were compromised, its code would run on your pages.', pages: [...new Set([...bySrc.values()].flat())], hints: grep(first.split('?')[0].split('/').slice(-1)[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).slice(0, 2), expected: 'integrity="sha384-…" and crossorigin="anonymous" on each tag (or serve the file from your own site)', rule: 'no-sri' }); }
+}
+
 // ---------- Sharing: how each page looks when posted on X, LinkedIn or Slack ----------
 const imgInfo = site.shareImages || {};
 const pageFile = (pth) => routeInfo.get(pages.find((p) => p.path === pth)?.route)?.file;

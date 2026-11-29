@@ -5,8 +5,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import puppeteer from 'puppeteer-core';
 import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
 import { readRoutes, matchRoute, inferRoutes } from './routes.mjs';
 import { measureEdits } from './edit-check.mjs';
+import { readLockfile, osvCheck, findBackends, supabaseOpen, firebaseOpen, certExpiry, emailAuth } from './security-extra.mjs';
 
 const require = createRequire(import.meta.url);
 const axeSource = fs.readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8');
@@ -278,6 +280,9 @@ async function worker(list = queue, ctx = browser, cookies = null) {
         const insecure = location.protocol === 'https:' ? [...new Set([...res.map((r) => r.name), ...[...document.querySelectorAll('img[src],script[src],link[href],iframe[src],video[src],audio[src],source[src]')].map((e) => e.src || e.href)].filter((u) => /^http:\/\//.test(u || '')))].slice(0, 20) : [];
         const scripts = [...new Set(res.filter((r) => /\.m?js(\?|$)/.test(r.name) || r.initiatorType === 'script').map((r) => r.name).filter((u) => { try { return new URL(u).host === location.host; } catch { return false; } }))];
         const thirdParty = [...new Set(res.map((r) => { try { return new URL(r.name).host; } catch { return ''; } }).filter((h) => h && h !== location.host))];
+        // Files from public CDNs (fixed versions) loaded without Subresource Integrity: a hacked CDN would run its code here.
+        const CDN = /(^|\.)(cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com|code\.jquery\.com|stackpath\.bootstrapcdn\.com|maxcdn\.bootstrapcdn\.com|ajax\.googleapis\.com|cdn\.skypack\.dev|esm\.sh)$/;
+        const noSri = [...document.querySelectorAll('script[src], link[rel=stylesheet][href]')].filter((n) => { try { const u = new URL(n.src || n.href); return u.host !== location.host && CDN.test(u.hostname) && !n.integrity; } catch { return false; } }).map((n) => n.src || n.href).slice(0, 10);
         // Clickable things agents cannot recognise: pointer cursor on an element that is not a link, button or control.
         const fake = {};
         for (const el of document.querySelectorAll('div, span, li, td, img, svg, p')) {
@@ -328,7 +333,7 @@ async function worker(list = queue, ctx = browser, cookies = null) {
         })();
         return {
           facts,
-          perf: { insecure, scripts, ttfb: Math.round(nav.responseStart || 0), dcl: Math.round(nav.domContentLoadedEventEnd || 0), lcp: Math.round(lcp), lcpEl, cls: +cls.toFixed(3), shifts, requests: res.length + 1, bytes: { html: nav.transferSize || nav.encodedBodySize || 0, ...by }, images, blocking, thirdParty },
+          perf: { insecure, scripts, noSri, ttfb: Math.round(nav.responseStart || 0), dcl: Math.round(nav.domContentLoadedEventEnd || 0), lcp: Math.round(lcp), lcpEl, cls: +cls.toFixed(3), shifts, requests: res.length + 1, bytes: { html: nav.transferSize || nav.encodedBodySize || 0, ...by }, images, blocking, thirdParty },
           agents: { fakeButtons: fake, jsonld: ld, renderedText: (document.body.innerText || '').replace(/\s+/g, ' ').trim().length },
         };
       }, origin);
@@ -744,7 +749,8 @@ console.log(`\nlink and sitemap checks: ${Object.keys(checked).length} URLs, sha
 
 // Security, from outside like any visitor: HTTPS redirect, files that should never be public, CORS, public source
 // maps, and secrets shipped in the site's own JavaScript or HTML. Read-only requests; findings are masked.
-const security = { httpRedirect: null, exposed: [], cors: null, sourceMaps: [], secrets: [], adminLogin: [] };
+const security = { httpRedirect: null, exposed: [], cors: null, sourceMaps: [], secrets: [], adminLogin: [], deps: null, openData: [], cert: null, email: null, securityTxt: null };
+const backendTexts = [];
 if (!REVIEW && !ONLY) {
   try {
     const u = new URL(origin);
@@ -757,6 +763,8 @@ if (!REVIEW && !ONLY) {
     ['/.env', (t) => /^[A-Z][A-Z0-9_]{2,}=/m.test(t)], ['/.env.local', (t) => /^[A-Z][A-Z0-9_]{2,}=/m.test(t)], ['/.env.production', (t) => /^[A-Z][A-Z0-9_]{2,}=/m.test(t)],
     ['/.git/config', (t) => /\[core\]/.test(t)], ['/.git/HEAD', (t) => /^ref: refs\//.test(t)], ['/.DS_Store', (t, b) => b.slice(4, 8).toString() === 'Bud1'],
     ['/.vercel/project.json', (t) => /"projectId"/.test(t)], ['/.npmrc', (t) => /_authToken/.test(t)], ['/backup.sql', (t) => /CREATE TABLE|INSERT INTO/i.test(t)], ['/dump.sql', (t) => /CREATE TABLE|INSERT INTO/i.test(t)],
+    ['/.env.development', (t) => /^[A-Z][A-Z0-9_]{2,}=/m.test(t)], ['/.aws/credentials', (t) => /aws_access_key_id/i.test(t)], ['/docker-compose.yml', (t) => /^services:/m.test(t)],
+    ['/phpinfo.php', (t) => /phpinfo\(\)|PHP Version/i.test(t)], ['/wp-config.php.bak', (t) => /DB_PASSWORD/.test(t)], ['/config.php.bak', (t) => /password/i.test(t)], ['/id_rsa', (t) => /PRIVATE KEY-----/.test(t)],
   ];
   await Promise.all(FILES.map(async ([p, test]) => {
     try {
@@ -792,13 +800,38 @@ if (!REVIEW && !ONLY) {
   let si = 0;
   await Promise.all(Array.from({ length: 8 }, async () => { while (si < scripts.length) { const u = scripts[si++]; try {
     const r = await fetch(u, { ...fetchOpts, signal: AbortSignal.timeout(15000) }); if (!r.ok) continue;
-    const t = (await r.text()).slice(0, 4e6); scanText(t, u);
+    const t = (await r.text()).slice(0, 4e6); scanText(t, u); if (/supabase\.co|firebaseio\.com|firebasedatabase\.app/.test(t)) backendTexts.push(t);
     if (security.sourceMaps.length < 3 && (/\/\/# sourceMappingURL=(?!data:)/.test(t.slice(-500)) || si <= 6)) {
       const mr = await fetch(u.split('?')[0] + '.map', { ...fetchOpts, signal: AbortSignal.timeout(10000) }).catch(() => null);
       if (mr?.ok) { const head = (await mr.text()).slice(0, 2000); if (/"sources"\s*:/.test(head)) security.sourceMaps.push(u.split('?')[0] + '.map'); }
     }
   } catch {} } }));
   for (const r of results) if (r.rawHtml) scanText(r.rawHtml, origin + r.path);
+  for (const r of results) if (r.rawHtml && /supabase\.co|firebaseio\.com|firebasedatabase\.app/.test(r.rawHtml)) backendTexts.push(r.rawHtml);
+  // Data anyone can read with the public key the site ships (Supabase tables, Firebase Realtime Database): row counts and
+  // top-level key names only, never a row.
+  try {
+    const { supabase, firebase, tables } = findBackends(backendTexts);
+    let src = [];
+    if (supabase.length) { try { src = [execFileSync('grep', ['-rhoE', '--include=*.ts', '--include=*.tsx', '--include=*.js', '--include=*.jsx', '--include=*.mjs', '--include=*.svelte', '--include=*.vue', '--include=*.astro', '--exclude-dir=node_modules', '--exclude-dir=.next', '--exclude-dir=dist', String.raw`\.from\(\s*["'\x60][a-z_][a-z0-9_]{1,62}["'\x60]\s*\)`, '.'], { cwd: repo, encoding: 'utf8', maxBuffer: 1e7 })]; } catch {} }
+    const known = [...new Set([...tables, ...findBackends(src).tables])];
+    for (const b of supabase.slice(0, 2)) security.openData.push({ kind: 'supabase', ...(await supabaseOpen(b, fetch, known)) });
+    for (const u of firebase.slice(0, 2)) security.openData.push({ kind: 'firebase', ...(await firebaseOpen(u)) });
+  } catch {}
+  // Certificate expiry, email authentication of the domain, security.txt
+  try { const u = new URL(origin); if (u.protocol === 'https:') security.cert = await certExpiry(u.hostname); } catch {}
+  try { security.email = await emailAuth(new URL(origin).hostname); } catch {}
+  try {
+    const r = await fetch(origin + '/.well-known/security.txt', { ...fetchOpts, signal: AbortSignal.timeout(10000) });
+    const t = r.ok ? (await r.text()).slice(0, 5000) : '';
+    security.securityTxt = { found: r.ok && /^contact:/im.test(t) && !/<html/i.test(t.slice(0, 300)) };
+  } catch {}
+  // Dependencies with published vulnerabilities: the repository's lockfile against OSV.dev
+  try {
+    const lock = readLockfile(repo, appRoot);
+    if (lock.deps.length) security.deps = { file: lock.file, count: lock.deps.length, vulnerable: (await osvCheck(lock.deps)).slice(0, 40) };
+    else security.deps = { file: '', count: 0, vulnerable: [] };
+  } catch (e) { security.deps = { error: String(e.message || e).slice(0, 120) }; }
   const seen = new Set(); security.secrets = security.secrets.filter((x) => { const k = x.type + x.value; if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 30);
 }
 for (const r of results) delete r.rawHtml;
