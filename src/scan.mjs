@@ -515,6 +515,20 @@ async function worker(list = queue, ctx = browser, cookies = null) {
         // freeze lazy images and form state into attributes
         const live = [...document.images], copies = [...doc.querySelectorAll('img')];
         copies.forEach((img, i) => { const src = live[i]?.currentSrc; if (src) { img.setAttribute('src', src); img.removeAttribute('srcset'); img.removeAttribute('loading'); } });
+        // a canvas copies as an empty box: freeze what it draws into an image (same box, same classes), when it can be read
+        const liveC = [...document.querySelectorAll('canvas')], copyC = [...doc.querySelectorAll('canvas')];
+        let frozen = 0;
+        copyC.forEach((cv, i) => {
+          const src = liveC[i]; if (!src || frozen >= 4) return;
+          const r = src.getBoundingClientRect(); if (r.width < 40 || r.height < 40) return;
+          let url = ''; try { url = src.toDataURL('image/webp', 0.8); } catch { return; }
+          if (!url.startsWith('data:image/') || url.length > 600000) return;
+          const img = document.createElement('img');
+          for (const a of cv.attributes) if (a.name !== 'width' && a.name !== 'height') img.setAttribute(a.name, a.value);
+          img.setAttribute('src', url); img.setAttribute('alt', '');
+          img.style.width = r.width + 'px'; img.style.height = r.height + 'px'; img.style.display = getComputedStyle(src).display === 'inline' ? 'inline-block' : getComputedStyle(src).display;
+          cv.replaceWith(img); frozen++;
+        });
         const sheets = [...doc.querySelectorAll('link[rel=stylesheet]')].map((l) => { const href = new URL(l.getAttribute('href'), location.href).href; l.setAttribute('data-pw-css', href); return href; });
         const needsImage = !![...document.querySelectorAll('canvas, video')].find((el) => { const r = el.getBoundingClientRect(); return r.width > 120 && r.height > 80; });
         return { html: '<!DOCTYPE html>' + doc.outerHTML, sheets, needsImage, width: document.documentElement.scrollWidth };
