@@ -15,6 +15,7 @@
 import './api-retry.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+import { oidcToken, oidcAvailable, OIDC_HEADER } from './oidc.mjs';
 import { execFileSync } from 'node:child_process';
 const RUN_START = Date.now();
 import { fileURLToPath } from 'node:url';
@@ -65,6 +66,9 @@ if (kind === 'review' && process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TO
     if (r.ok) ctx = await r.json();
   } catch {}
   if (ctx?.bypass) { console.log('::add-mask::' + ctx.bypass); if (!process.env.VERCEL_BYPASS_SECRET) process.env.VERCEL_BYPASS_SECRET = ctx.bypass; }
+  // Trusted Sources: Calque made Vercel trust this repository's GitHub Actions on Preview; the scan sends the job's OIDC token
+  if (!process.env.VERCEL_BYPASS_SECRET && ctx?.oidc && oidcAvailable()) { process.env.VERCEL_OIDC_PREVIEW = '1'; console.log('Calque: opening previews with this job\'s GitHub OIDC token (Vercel Trusted Sources).'); }
+  else if (!process.env.VERCEL_BYPASS_SECRET && ctx?.oidc) console.log('Calque: Vercel trusts this repository, but the workflow cannot issue an OIDC token: add `id-token: write` to its permissions.');
   // no bypass but a shareable link (Vercel lets integrations make those): open it once, keep the access cookie Vercel
   // sets for that preview, and send it with every request to the preview (browser and plain fetches)
   if (!process.env.VERCEL_BYPASS_SECRET && ctx?.share) {
@@ -104,7 +108,7 @@ if (kind === 'review' && !site) {
   await previewAccess({ code: 'no-url', host: event.deployment_status?.creator?.login || '' }); process.exit(0);
 }
 if (kind === 'review') {
-  const headers = { 'user-agent': 'CalqueBot/1.0 (+https://getcalque.com)', ...(process.env.VERCEL_BYPASS_SECRET ? { 'x-vercel-protection-bypass': process.env.VERCEL_BYPASS_SECRET } : {}), ...(process.env.VERCEL_SHARE_COOKIE ? { cookie: process.env.VERCEL_SHARE_COOKIE } : {}) };
+  const headers = { 'user-agent': 'CalqueBot/1.0 (+https://getcalque.com)', ...(process.env.VERCEL_BYPASS_SECRET ? { 'x-vercel-protection-bypass': process.env.VERCEL_BYPASS_SECRET } : {}), ...(process.env.VERCEL_SHARE_COOKIE ? { cookie: process.env.VERCEL_SHARE_COOKIE } : {}), ...(process.env.VERCEL_OIDC_PREVIEW ? { [OIDC_HEADER]: await oidcToken() || '' } : {}) };
   const r = await fetch(site + '/', { headers, redirect: 'manual', signal: AbortSignal.timeout(20000) }).catch(() => null);
   // Vercel sign-in answers 401, or redirects to vercel.com/sso; other hosts' password protection answers 401 or 403.
   const loc = r?.headers.get('location') || '';

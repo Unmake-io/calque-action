@@ -3,6 +3,7 @@
 // env: PAGEWISE_ONLY (comma-separated routes to rescan), PAGEWISE_SAMPLES, PAGEWISE_CONCURRENCY, PAGEWISE_CHROME, VERCEL_BYPASS_SECRET
 import fs from 'node:fs';
 import path from 'node:path';
+import { oidcToken, OIDC_HEADER } from './oidc.mjs';
 import puppeteer from 'puppeteer-core';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
@@ -37,6 +38,9 @@ const fetchOpts = { headers: { 'user-agent': UA, ...(process.env.VERCEL_BYPASS_S
 // A Vercel share link's access cookie (set by run.mjs when there is no bypass): sent only to the preview's own host.
 const SHARE = process.env.VERCEL_SHARE_COOKIE || '', SHARE_HOST = process.env.VERCEL_SHARE_HOST || '';
 if (SHARE) { const f0 = globalThis.fetch; globalThis.fetch = (u, o = {}) => { try { if (new URL(typeof u === 'string' ? u : u.url).host === SHARE_HOST) o = { ...o, headers: { ...(o.headers || {}), cookie: SHARE } }; } catch {} return f0(u, o); }; }
+// Trusted Sources (run.mjs set VERCEL_OIDC_PREVIEW): the job's OIDC token, only to the site's own host.
+const OIDC_HOST = process.env.VERCEL_OIDC_PREVIEW ? (() => { try { return new URL(process.argv[3]).host; } catch { return ''; } })() : '';
+if (OIDC_HOST) { const f1 = globalThis.fetch; globalThis.fetch = async (u, o = {}) => { try { if (new URL(typeof u === 'string' ? u : u.url).host === OIDC_HOST) { const t = await oidcToken(); if (t) o = { ...o, headers: { ...(o.headers || {}), [OIDC_HEADER]: t } }; } } catch {} return f1(u, o); }; }
 const shareCookies = SHARE ? SHARE.split('; ').map((kv) => { const i = kv.indexOf('='); return { name: kv.slice(0, i), value: kv.slice(i + 1), domain: SHARE_HOST, path: '/', secure: true, httpOnly: true }; }) : [];
 const { createHash: sha } = await import('node:crypto');
 // The page as served, reduced to what decides how it renders: build ids, Vercel's ?dpl= and nonces change on every
@@ -148,6 +152,14 @@ async function openPage(ctx) {
   const page = await ctx.newPage();
   try { await (await page.createCDPSession()).send('Emulation.setFocusEmulationEnabled', { enabled: true }); } catch {}
   if (shareCookies.length) { try { await page.setCookie(...shareCookies); } catch {} }
+  if (OIDC_HOST) {
+    await page.setRequestInterception(true);
+    page.on('request', async (req) => {
+      if (req.isInterceptResolutionHandled?.()) return;
+      try { if (new URL(req.url()).host === OIDC_HOST) { const t = await oidcToken(); return req.continue(t ? { headers: { ...req.headers(), [OIDC_HEADER]: t } } : undefined); } } catch {}
+      req.continue().catch(() => {});
+    });
+  }
   return page;
 }
 async function worker(list = queue, ctx = browser, cookies = null) {
