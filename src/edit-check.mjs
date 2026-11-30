@@ -110,6 +110,7 @@ export function measureEdits(items) {
       }
       if (p === 'src') { props[p] = base(el0.currentSrc || el0.getAttribute('src')) !== base(c.from) ? 'done' : 'not'; continue; }
       if (p === 'alt') { props[p] = norm(el0.getAttribute('alt')) === norm(c.to) ? 'done' : 'not'; continue; }
+      if (p === 'href') { const h = (v) => { try { const u = new URL(String(v || ''), location.href); return (u.origin === location.origin ? '' : u.origin) + u.pathname.replace(/\/$/, '') + u.search + u.hash; } catch { return String(v || ''); } }; props[p] = h(el0.getAttribute('href')) === h(c.to) ? 'done' : 'not'; continue; }
       if (p === 'html') {
         const box = document.createElement('div'); box.innerHTML = c.to;
         const marks = [...box.querySelectorAll('strong, em, a')].map((m) => [m.tagName, norm(m.textContent)]);
