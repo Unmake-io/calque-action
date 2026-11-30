@@ -777,16 +777,17 @@ if (LOGIN_URL && EMAIL && (PASSWORD || INBOX) && !onProduction && (!ONLY || proc
         if (!cands.length) return [];
         const sig = () => pg.evaluate(() => { const m = document.querySelector('main, [role=main]') || document.body; const t = (m.innerText || '').replace(/\s+/g, ' ').trim(); const w = new Set(t.toLowerCase().split(' ').filter((x) => x.length > 3)); return { len: t.length, words: [...w].slice(0, 3000), hash: location.hash }; }).catch(() => null);
         // Same screen when most words are shared (a nav and a header around different content still differ a lot).
-        const same = (a, b) => { if (!a || !b) return false; const B = new Set(b.words); const common = a.words.filter((x) => B.has(x)).length; return common / Math.max(1, Math.max(a.words.length, b.words.length)) > 0.85; };
-        const start = await sig(), keep = [];
-        let prev = start;
+        // Same screen unless enough words came or went: a sidebar or page list shown on every screen weighs nothing here.
+        const same = (a, b) => { if (!a || !b) return false; const A = new Set(a.words), B = new Set(b.words); let d = 0; for (const x of A) if (!B.has(x)) d++; for (const x of B) if (!A.has(x)) d++; return d < Math.max(25, 0.08 * Math.max(A.size, B.size)); };
+        // Screens often render after a fetch: wait until two readings agree (2.8 s at most).
+        const settled = async () => { let a = await sig(); for (let i = 0; i < 7; i++) { await new Promise((res) => setTimeout(res, 400)); const b = await sig(); if (b && a && b.len === a.len && b.words.length === a.words.length) return b; a = b; } return a; };
+        const start = await settled(), keep = [], kept = [];
         for (const h of cands) {
           await pg.evaluate((x) => { location.hash = x; }, h).catch(() => {});
-          await new Promise((res) => setTimeout(res, 700));
-          const now = await sig();
-          if (!now || now.hash !== h) continue; // the app put another # back: not a screen of its own
-          if (!same(now, start) && !same(now, prev)) keep.push(h);
-          prev = now;
+          const now = await settled();
+          if (!now) continue;
+          if (now.hash && now.hash !== h) continue; // the app put another # back: an alias of another screen
+          if (!same(now, start) && !kept.some((k) => same(now, k))) { keep.push(h); kept.push(now); }
         }
         await pg.evaluate(() => { location.hash = ''; }).catch(() => {});
         await new Promise((res) => setTimeout(res, 400));
