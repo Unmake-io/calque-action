@@ -62,3 +62,15 @@ test('site in a monorepo sub-folder', () => {
   assert.equal(r.root, 'web');
   assert.deepEqual(list(r), ['/ web/app/page.tsx', '/pricing web/app/pricing/page.tsx']);
 });
+
+test('a Next.js route handler that answers with HTML is a page; an API one is not', async () => {
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rh-'));
+  fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ dependencies: { next: '15' } }));
+  fs.mkdirSync(path.join(d, 'app/api/x'), { recursive: true });
+  fs.writeFileSync(path.join(d, 'app/route.ts'), "export async function GET() { return new Response('<html>', { headers: { 'content-type': 'text/html' } }); }");
+  fs.writeFileSync(path.join(d, 'app/api/x/route.ts'), "export async function GET() { return new Response('<p>', { headers: { 'content-type': 'text/html' } }); }");
+  const { readRoutes } = await import('../src/routes.mjs');
+  const r = readRoutes(d).map((x) => x.route);
+  assert.deepEqual(r, ['/']);
+});

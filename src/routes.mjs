@@ -87,7 +87,17 @@ function walk(repo, dir, segs, c, out, seen) {
     walk(repo, path.join(dir, e.name), [...segs, e.name], c, out, seen);
   }
   const files = entries.filter((e) => e.isFile() && c.page(e.name)).map((e) => e.name);
-  if (c.mode === 'dir') { if (files[0]) add(repo, path.join(dir, files[0]), segs, out, seen); return; }
+  if (c.mode === 'dir') {
+    if (files[0]) { add(repo, path.join(dir, files[0]), segs, out, seen); return; }
+    // Next.js App Router: a route handler that answers with HTML is a page too (Calque's own home page is app/route.ts
+    // serving the designed HTML, 30 Nov 2026: / had left the list). API folders and handlers without HTML stay out.
+    if (c.framework === 'next' && !segs.includes('api')) {
+      const rh = entries.find((e) => e.isFile() && /^route\.(ts|js|mjs|tsx|jsx)$/.test(e.name));
+      if (rh) { let src = ''; try { src = fs.readFileSync(path.join(dir, rh.name), 'utf8'); } catch {}
+        if (/export\s+(async\s+)?(function|const)\s+GET\b/.test(src) && /text\/html/.test(src)) add(repo, path.join(dir, rh.name), segs, out, seen); }
+    }
+    return;
+  }
   for (const f of files) {
     const stem = f.replace(/\.[^.]+$/, '');
     add(repo, path.join(dir, f), stem === 'index' ? segs : [...segs, stem], out, seen);
