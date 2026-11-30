@@ -529,10 +529,21 @@ async function worker(list = queue, ctx = browser, cookies = null) {
           const filled = kids.reduce((t, c) => t + c.getBoundingClientRect().height, 0);
           if (filled > 0 && filled < h * 0.4) { el.setAttribute('data-pw-track', ''); kids.forEach((c) => { if (getComputedStyle(c).position === 'sticky') c.setAttribute('data-pw-stage', ''); }); }
         }
+        // Elements a builder keeps hidden until a script reveals them on scroll (Framer and Webflow appear effects, AOS,
+        // sal): the copy has no scripts, so they are given their final state here, as the visitor ends up seeing them.
+        // Finite animations end first. Fixed and absolute layers (menus, dialogs) keep theirs.
+        for (const a of document.getAnimations ? document.getAnimations() : []) { try { if (a.effect?.getTiming?.().iterations !== Infinity) a.finish(); } catch {} }
+        for (const el of document.querySelectorAll('[data-framer-appear-id],[data-w-id],[data-aos],.aos-init,[data-sal],[data-appear]')) {
+          const cs = getComputedStyle(el);
+          if (cs.display === 'none' || parseFloat(cs.opacity) >= 0.02 || cs.position === 'fixed') continue;
+          el.setAttribute('data-pw-reveal', '');
+        }
         const doc = document.documentElement.cloneNode(true);
         document.querySelectorAll('[data-pw-stage],[data-pw-track]').forEach((n) => { n.removeAttribute('data-pw-stage'); n.removeAttribute('data-pw-track'); });
         doc.querySelectorAll('[data-pw-track]').forEach((n) => { n.style.setProperty('height', 'auto', 'important'); n.style.setProperty('min-height', '0', 'important'); });
         doc.querySelectorAll('[data-pw-stage]').forEach((n) => n.style.setProperty('position', 'relative', 'important'));
+        document.querySelectorAll('[data-pw-reveal]').forEach((n) => n.removeAttribute('data-pw-reveal'));
+        doc.querySelectorAll('[data-pw-reveal]').forEach((n) => { n.removeAttribute('data-pw-reveal'); n.style.setProperty('opacity', '1'); n.style.setProperty('visibility', 'visible'); n.style.setProperty('transform', 'none'); n.style.setProperty('filter', 'none'); });
         // vh units would grow with the viewer's frame, which is as tall as the page: freeze them to the scan's viewport.
         // The scan runs with reduced motion (final states, no animations); the viewer's frame does not, so the
         // reduced-motion rules are made unconditional and the motion-only ones dropped.
