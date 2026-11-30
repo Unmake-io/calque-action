@@ -65,6 +65,15 @@ if (kind === 'review' && process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TO
     if (r.ok) ctx = await r.json();
   } catch {}
   if (ctx?.bypass) { console.log('::add-mask::' + ctx.bypass); if (!process.env.VERCEL_BYPASS_SECRET) process.env.VERCEL_BYPASS_SECRET = ctx.bypass; }
+  // no bypass but a shareable link (Vercel lets integrations make those): open it once, keep the access cookie Vercel
+  // sets for that preview, and send it with every request to the preview (browser and plain fetches)
+  if (!process.env.VERCEL_BYPASS_SECRET && ctx?.share) {
+    try {
+      const r = await fetch(ctx.share, { redirect: 'manual', headers: { 'user-agent': 'CalqueBot/1.0 (+https://getcalque.com)' } });
+      const jar = (r.headers.getSetCookie?.() || []).map((c) => c.split(';')[0]).filter((c) => /^_vercel_(jwt|share)/.test(c));
+      if (jar.length) { const c = jar.join('; '); console.log('::add-mask::' + c); process.env.VERCEL_SHARE_COOKIE = c; process.env.VERCEL_SHARE_HOST = new URL(ctx.share).host; console.log('Calque: preview opened with a one-hour Vercel share link.'); }
+    } catch {}
+  }
 }
 // Domain change (30 Nov 2026): when the production address now sends visitors elsewhere for good (301 or 308, every
 // hop, to another host that answers 200), the site moved. This scan reads the new address, so its pages and issues
@@ -95,7 +104,7 @@ if (kind === 'review' && !site) {
   await previewAccess({ code: 'no-url', host: event.deployment_status?.creator?.login || '' }); process.exit(0);
 }
 if (kind === 'review') {
-  const headers = { 'user-agent': 'CalqueBot/1.0 (+https://getcalque.com)', ...(process.env.VERCEL_BYPASS_SECRET ? { 'x-vercel-protection-bypass': process.env.VERCEL_BYPASS_SECRET } : {}) };
+  const headers = { 'user-agent': 'CalqueBot/1.0 (+https://getcalque.com)', ...(process.env.VERCEL_BYPASS_SECRET ? { 'x-vercel-protection-bypass': process.env.VERCEL_BYPASS_SECRET } : {}), ...(process.env.VERCEL_SHARE_COOKIE ? { cookie: process.env.VERCEL_SHARE_COOKIE } : {}) };
   const r = await fetch(site + '/', { headers, redirect: 'manual', signal: AbortSignal.timeout(20000) }).catch(() => null);
   // Vercel sign-in answers 401, or redirects to vercel.com/sso; other hosts' password protection answers 401 or 403.
   const loc = r?.headers.get('location') || '';

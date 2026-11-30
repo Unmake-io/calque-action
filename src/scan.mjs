@@ -34,6 +34,10 @@ const HEADERS = process.env.VERCEL_BYPASS_SECRET ? { 'x-vercel-protection-bypass
 // Plain requests (HTML fingerprints, stylesheets) send the bypass only: asking Vercel to set its bypass cookie answers
 // with a redirect that a cookie-less fetch follows in a loop, and the request fails (snapshots then lost their CSS).
 const fetchOpts = { headers: { 'user-agent': UA, ...(process.env.VERCEL_BYPASS_SECRET ? { 'x-vercel-protection-bypass': process.env.VERCEL_BYPASS_SECRET } : {}) } };
+// A Vercel share link's access cookie (set by run.mjs when there is no bypass): sent only to the preview's own host.
+const SHARE = process.env.VERCEL_SHARE_COOKIE || '', SHARE_HOST = process.env.VERCEL_SHARE_HOST || '';
+if (SHARE) { const f0 = globalThis.fetch; globalThis.fetch = (u, o = {}) => { try { if (new URL(typeof u === 'string' ? u : u.url).host === SHARE_HOST) o = { ...o, headers: { ...(o.headers || {}), cookie: SHARE } }; } catch {} return f0(u, o); }; }
+const shareCookies = SHARE ? SHARE.split('; ').map((kv) => { const i = kv.indexOf('='); return { name: kv.slice(0, i), value: kv.slice(i + 1), domain: SHARE_HOST, path: '/', secure: true, httpOnly: true }; }) : [];
 const { createHash: sha } = await import('node:crypto');
 // The page as served, reduced to what decides how it renders: build ids, Vercel's ?dpl= and nonces change on every
 // deploy without changing the page. Script and stylesheet names stay in: Next.js renames them when their code changes.
@@ -143,6 +147,7 @@ const sheetUrls = new Set();
 async function openPage(ctx) {
   const page = await ctx.newPage();
   try { await (await page.createCDPSession()).send('Emulation.setFocusEmulationEnabled', { enabled: true }); } catch {}
+  if (shareCookies.length) { try { await page.setCookie(...shareCookies); } catch {} }
   return page;
 }
 async function worker(list = queue, ctx = browser, cookies = null) {
