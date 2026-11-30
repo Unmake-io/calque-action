@@ -449,6 +449,18 @@ async function worker(list = queue, ctx = browser, cookies = null) {
         }
         if (widths.some((w) => w !== 1280)) { await page.setViewport({ width: 1280, height: 800, deviceScaleFactor: 1 }); await new Promise((r) => setTimeout(r, 300)); }
         editCheck = editsHere.map((e) => ({ id: e.id, items: acc.get(e.id).map((x) => x || { found: 0, props: {} }) }));
+        // "After" picture for the viewer's before / after: a small crop around the first element found (desktop edits
+        // only), kept on that item's result as a JPEG data URL (about 60 KB at most).
+        for (const c of editCheck) {
+          const e = editsHere.find((x) => x.id === c.id), k = c.items.findIndex((r, j) => r.found && (e.items[j].width || 1280) === 1280 && e.items[j].selector);
+          if (k < 0) continue;
+          try {
+            const h = await page.$(e.items[k].selector); const b = h && await h.boundingBox(); if (!b || b.width < 2 || b.height < 2) continue;
+            const pad = 40, x = Math.max(0, b.x - pad), y = Math.max(0, b.y - pad), clip = { x, y, width: Math.min(1280 - x, b.width + pad * 2, 1000), height: Math.min(b.height + pad * 2, 600) };
+            const shot = await page.screenshot({ clip, type: 'jpeg', quality: 60, encoding: 'base64', captureBeyondViewport: true });
+            if (shot && shot.length < 90000) c.items[k].shot = 'data:image/jpeg;base64,' + shot;
+          } catch {}
+        }
       }
       // Pages from the same dynamic route share their template: the accessibility audit runs on the first one only.
       // Pages from the same dynamic route share their template: the costly colour-contrast rule runs on the first
@@ -847,9 +859,9 @@ if (LOGIN_URL && EMAIL && (PASSWORD || INBOX) && !onProduction && (!ONLY || proc
         };
         // Screens often render after a fetch: wait for the network to go quiet, then for two readings that agree.
         const settled = async () => {
-          await pg.waitForNetworkIdle({ idleTime: 500, timeout: 5000 }).catch(() => {});
+          await pg.waitForNetworkIdle({ idleTime: 400, timeout: 2500 }).catch(() => {});
           let a = await sig();
-          for (let i = 0; i < 8; i++) { await new Promise((res) => setTimeout(res, 350)); const b = await sig(); if (b && a && !diff(a.words, b.words).d && !diff(a.struct, b.struct).d) return b; a = b; }
+          for (let i = 0; i < 6; i++) { await new Promise((res) => setTimeout(res, 300)); const b = await sig(); if (b && a && !diff(a.words, b.words).d && !diff(a.struct, b.struct).d) return b; a = b; }
           return a;
         };
         const start = await settled(), kept = [];
@@ -875,7 +887,8 @@ if (LOGIN_URL && EMAIL && (PASSWORD || INBOX) && !onProduction && (!ONLY || proc
           if (new URL(page.url()).pathname !== p0) await page.goto(origin + p0, { waitUntil: 'networkidle2', timeout: 30000 });
           // Screens switched by the # (#settings, #vendors…), found without any setup: on the first page of each route,
           // follow its # links that are not anchors to a section, and keep those that change what the page shows.
-          if (r && perRoute.get(r.route) === 1 && autoViews.length < 40) {
+          // only when the code switches screens with the # at all (codeHashNames finds the files that do): no cost otherwise
+          if (r && perRoute.get(r.route) === 1 && autoViews.length < 40 && codeHashNames.length) {
             for (const h of await hashScreens(page, true)) if (!autoViews.some((v) => v.route === r.route && v.view === h)) autoViews.push({ route: r.route, path: p0, view: h });
           }
           const links = await page.$$eval('a[href]', (as) => as.map((a) => a.getAttribute('href')));
