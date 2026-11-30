@@ -708,12 +708,33 @@ if (LOGIN_URL && EMAIL && (PASSWORD || INBOX) && !onProduction && (!ONLY || proc
         await field.press('Enter');
         const api = (process.env.PAGEWISE_API_URL || '').replace(/\/$/, '');
         let got = null;
-        for (let k = 0; k < 30 && !got; k++) {
+        const wait = async (n, from) => { for (let k = 0; k < n && !got; k++) {
           await new Promise((r) => setTimeout(r, 3000));
-          const r = await fetch(api + '/api/signin-mail', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + process.env.PAGEWISE_TOKEN, 'user-agent': 'CalqueAction/1.0' }, body: JSON.stringify({ since }) }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+          const r = await fetch(api + '/api/signin-mail', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + process.env.PAGEWISE_TOKEN, 'user-agent': 'CalqueAction/1.0' }, body: JSON.stringify({ since: from }) }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
           if (r && (r.link || r.code)) got = r;
+        } };
+        await wait(15, since);
+        // No email: the address may have no account yet. Calque signs itself up on the app's sign-up page (previews
+        // and staging only, its own address), then waits for the confirmation or sign-in email.
+        if (!got) {
+          const up = await page.evaluate(() => { const a = [...document.querySelectorAll('a[href], button')].find((e) => /sign ?up|register|create (an |your )?account|get started|start free/i.test(e.textContent || '') && e.getBoundingClientRect().width > 0); if (!a) return null; if (a.tagName === 'A') return a.href; a.click(); return 'clicked'; }).catch(() => null);
+          if (up) {
+            if (up !== 'clicked' && /^https?:/.test(up) && new URL(up).host === new URL(origin).host) await page.goto(up, { waitUntil: 'networkidle2', timeout: 30000 }).catch(() => {});
+            else await new Promise((r) => setTimeout(r, 1500));
+            const ei2 = await visible(EMAIL_SEL);
+            if (ei2 >= 0) {
+              const since2 = Date.now();
+              await page.evaluate(() => { for (const i of document.querySelectorAll('input[name*=name i]:not([type=email]):not([type=password]), input[autocomplete=name]')) { if (!i.value && i.getBoundingClientRect().width > 0) { i.value = 'Calque'; i.dispatchEvent(new Event('input', { bubbles: true })); } } });
+              const pass2 = (await page.$$(PASS_SEL)).length ? (await page.$$(PASS_SEL)) : [];
+              for (const pf of pass2) { try { await pf.type('Cq-' + Math.random().toString(36).slice(2, 12) + '!9', { delay: 5 }); } catch {} }
+              const f2 = (await page.$$(EMAIL_SEL))[ei2];
+              await f2.type(EMAIL, { delay: 10 }); await f2.press('Enter');
+              console.log('Calque: no account yet for the sign-in address: signed up on ' + new URL(page.url()).pathname + ', waiting for the email.');
+              await wait(20, since2);
+            }
+          }
         }
-        if (!got) throw new Error('no sign-in email reached Calque within 90 s (does the app send one to ' + EMAIL + '?)');
+        if (!got) throw new Error('no sign-in email reached Calque within 2 minutes, even after signing up (does the app send one to ' + EMAIL + '?)');
         const before = page.url();
         if (got.link) await page.goto(got.link, { waitUntil: 'networkidle2', timeout: 30000 });
         else {
