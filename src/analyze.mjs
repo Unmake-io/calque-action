@@ -88,10 +88,13 @@ for (const p of pages) {
   if (p.description) (byDesc[p.description] ||= []).push(p.path);
 }
 const perPageStart = issues.length;
+// A page that sends signed-out visitors to the sign-in page is a private page doing its job, not a redirect to fix.
+const LOGIN_PATH = (() => { try { return process.env.PAGEWISE_LOGIN_URL ? new URL(process.env.PAGEWISE_LOGIN_URL, raw.origin).pathname : null; } catch { return null; } })();
+const toSignIn = (to) => { let path = to; try { const u = new URL(to, raw.origin); if (u.host !== new URL(raw.origin).host) return false; path = u.pathname; } catch {} return path === LOGIN_PATH || /^\/(login|signin|sign-in|auth)(\/|$)/.test(path || ''); };
 for (const p of pages) {
   if (p.signedIn) continue; // product pages: no SEO, sitemap or sharing rules, only accessibility, design and performance
   const file = routeInfo.get(p.route)?.file;
-  if (p.redirected) {
+  if (p.redirected && !toSignIn(p.finalPath)) {
     add({ kind: 'Structure', severity: 'medium', title: `Route ${p.path} redirects to ${p.finalPath}`, detail: `${file} exists but renders nothing: it only redirects. If that is intended, a redirect in the site's config (next.config, vercel.json, netlify.toml, _redirects) is clearer; otherwise the page is dead.`, pages: [p.path], file, expected: 'Redirect declared in config, or the file removed' });
     continue;
   }
@@ -187,7 +190,7 @@ if (site.sitemapFound === false && !raw.partial) add({ kind: 'Indexing', severit
 for (const [target, c] of Object.entries(checked)) {
   if (!c.from?.length) continue;
   if (c.status === 404 || c.status === 410) add({ kind: 'Indexing', severity: 'high', title: `Broken link to ${target}`, detail: `Linked from ${pl(c.from.length, 'page')}, answers ${c.status}.`, pages: c.from, selector: `a[href="${target}"]`, hints: linkHints(target), expected: 'Link to an existing page, or remove it', rule: 'broken-link' });
-  else if (c.chain?.length && !target.startsWith('/api/')) {
+  else if (c.chain?.length && !target.startsWith('/api/') && !toSignIn(c.final)) {
     const fin = (() => { try { const u = new URL(c.final); return u.host === new URL(raw.origin).host ? u.pathname : c.final; } catch { return c.final; } })();
     add({ kind: 'Indexing', severity: 'low', title: `Links go through a redirect: ${target} → ${fin}`, detail: `Linked from ${pl(c.from.length, 'page')}.` + (c.chain.length > 1 ? ` ${c.chain.length} redirects in a row.` : ''), pages: c.from, selector: `a[href="${target}"]`, hints: linkHints(target), expected: `Link straight to ${fin}`, rule: 'link-redirect' });
   }

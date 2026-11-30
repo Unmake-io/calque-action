@@ -825,7 +825,7 @@ phase('agents');
 const scannedPaths = new Set(results.map((r) => r.path));
 const toCheck = new Map(); // path -> { fromSitemap, from:Set }
 const want = (p, o) => { if (scannedPaths.has(p)) return; if (!toCheck.has(p)) toCheck.set(p, { fromSitemap: false, from: new Set() }); const c = toCheck.get(p); if (o.sitemap) c.fromSitemap = true; if (o.route) c.route = o.route; if (o.from) c.from.add(o.from); };
-for (const r of results) for (const l of r.links || []) if (!routes.some((x) => x.isPrivate && (l === x.route || l.startsWith(x.route + '/')))) want(l, { from: r.path });
+for (const r of results) for (const l of r.links || []) if (!routes.some((x) => x.isPrivate && (l === x.route || l.startsWith(x.route + '/'))) && !matchRoute(routes, l)?.isPrivate) want(l, { from: r.path });
 // Sitemap: every URL, dynamic items included (a page per CMS item is where a stale data source shows up). Each one
 // is read up to </head> only, so a few thousand URLs cost about half a minute and no browser.
 if (!ONLY) {
