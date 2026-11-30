@@ -618,7 +618,21 @@ const preProbe = new Map(); let preStop = false;
   let k = 0;
   await Promise.all(Array.from({ length: sameHost ? 1 : 8 }, async () => { while (k < list.length && !preStop) { const p = list[k++]; const pr = probe(p, true).catch(() => ({ status: 0, chain: [] })); preProbe.set(p, pr); await pr.catch(() => {}); } }));
 })().catch(() => {});
+// Progress for the viewer ("12 of 40 pages" while Scan now or the first scan runs): pages rendered so far, every 5 s,
+// straight to Calque's database (report_scan_progress, CI token, publishable key), so it works whatever the API host.
+const progressOf = (() => {
+  const tok = process.env.PAGEWISE_TOKEN, url = process.env.CALQUE_SUPABASE_URL || 'https://gnjcjqvqpzkczzkxllip.supabase.co', key = process.env.CALQUE_SUPABASE_KEY || 'sb_publishable_bhyKAqfPKU6_HPpPXFSF6Q_Ux6ryqGP';
+  let last = -1;
+  return (stage = 'render') => {
+    if (!tok || process.env.PAGEWISE_API_URL === undefined) return;
+    const done = results.length; if (done === last && stage === 'render') return; last = done;
+    fetch(`${url}/rest/v1/rpc/report_scan_progress`, { method: 'POST', headers: { apikey: key, authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify({ p_token: tok, p_done: done, p_total: queue.length, p_stage: stage }), signal: AbortSignal.timeout(4000) }).catch(() => {});
+  };
+})();
+progressOf();
+const progressTimer = setInterval(() => progressOf(), 5000);
 await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
+clearInterval(progressTimer); progressOf('checks');
 
 phase('render');
 // Signed-in pages (optional): with a test account the user gave, on a preview or staging only. Sign in once, follow the
