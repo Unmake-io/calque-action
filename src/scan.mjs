@@ -743,10 +743,27 @@ if (LOGIN_URL && EMAIL && (PASSWORD || INBOX) && !onProduction && (!ONLY || proc
       // Find pages: breadth-first over links that stay on private routes, never following sign-out or destructive links.
       const privateRoutes = routes.filter((r) => r.isPrivate && !/^\/(login|signin|sign-in|signup|sign-up|register|auth|oauth)(\/|$)/.test(r.route) && (!ONLY || process.env.CALQUE_SIGNIN_FIRST || ONLY.has(r.route)));
       const perRoute = new Map(), found = [], seen = new Set();
+      // A route outside the usual private prefixes (/projects, /p/[id]…) is private when, signed out, it sends to the
+      // sign-in page: it joins the signed-in pages, and its links stop being reported as redirects to the sign-in.
+      const LOGIN_RE = /^\/(login|signin|sign-in|auth)(\/|$)/;
+      const anonChecked = new Map();
+      const privateByRedirect = async (pp) => {
+        const r = matchRoute(routes, pp); if (!r || r.isPrivate) return r?.isPrivate ? r : null;
+        if (!anonChecked.has(r.route)) anonChecked.set(r.route, (async () => {
+          try {
+            const res = await fetch(origin + pp, { ...fetchOpts, redirect: 'manual', signal: AbortSignal.timeout(10000) });
+            const loc = res.status >= 300 && res.status < 400 ? new URL(res.headers.get('location') || '/', origin) : null;
+            return !!loc && loc.host === new URL(origin).host && (loc.pathname === loginAt.pathname || LOGIN_RE.test(loc.pathname));
+          } catch { return false; }
+        })());
+        if (!(await anonChecked.get(r.route))) return null;
+        if (!r.isPrivate) { r.isPrivate = true; r.privateBy = 'redirect'; privateRoutes.push(r); }
+        return r;
+      };
       const frontier = [new URL(page.url()).pathname];
       while (frontier.length && found.length < 40 && seen.size < 120) {
         const p0 = frontier.shift(); if (seen.has(p0)) continue; seen.add(p0);
-        const r = matchRoute(privateRoutes, p0);
+        const r = matchRoute(privateRoutes, p0) || ((!ONLY || process.env.CALQUE_SIGNIN_FIRST) ? await privateByRedirect(p0) : null);
         if (r && (perRoute.get(r.route) || 0) < 2) { perRoute.set(r.route, (perRoute.get(r.route) || 0) + 1); found.push({ route: r.route, path: p0, signedIn: true, inSitemap: false }); }
         try {
           if (new URL(page.url()).pathname !== p0) await page.goto(origin + p0, { waitUntil: 'networkidle2', timeout: 30000 });
@@ -756,7 +773,8 @@ if (LOGIN_URL && EMAIL && (PASSWORD || INBOX) && !onProduction && (!ONLY || proc
             let u; try { u = new URL(h, origin); } catch { continue; }
             if (u.host !== new URL(origin).host) continue;
             const pp = u.pathname.replace(/\/$/, '') || '/';
-            if (matchRoute(privateRoutes, pp) && !seen.has(pp)) frontier.push(pp);
+            if (seen.has(pp) || frontier.includes(pp)) continue;
+            if (matchRoute(privateRoutes, pp) || (!ONLY || process.env.CALQUE_SIGNIN_FIRST) && await privateByRedirect(pp)) frontier.push(pp);
           }
         } catch {}
       }
