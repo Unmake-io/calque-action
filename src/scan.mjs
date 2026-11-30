@@ -655,12 +655,14 @@ function hashNavFiles() {
   return out;
 }
 const LOGIN_URL = process.env.PAGEWISE_LOGIN_URL, EMAIL = process.env.PAGEWISE_TEST_EMAIL, PASSWORD = process.env.PAGEWISE_TEST_PASSWORD;
+// Calque's sign-in inbox: an address Calque reads (signin-…@getcalque.com), for apps that email a magic link or a code.
+const INBOX = !!EMAIL && /^signin-[a-z0-9]{8,}@getcalque\.com$/i.test(EMAIL);
 const signedIn = { tried: false };
 // An incremental scan signs in only when the commit touched product pages, and then scans only those.
 const prodHost0 = (() => { try { return new URL(process.env.PAGEWISE_PRODUCTION_URL || '').host; } catch { return ''; } })();
 const onProduction = !REVIEW || new URL(origin).host === prodHost0;
-if (LOGIN_URL && EMAIL && PASSWORD && onProduction) console.log('Calque: product pages are scanned on previews and staging only, never on production.');
-if (LOGIN_URL && EMAIL && PASSWORD && !onProduction && (!ONLY || process.env.CALQUE_SIGNIN_FIRST || routes.some((r) => r.isPrivate && ONLY.has(r.route)))) {
+if (LOGIN_URL && EMAIL && (PASSWORD || INBOX) && onProduction) console.log('Calque: product pages are scanned on previews and staging only, never on production.');
+if (LOGIN_URL && EMAIL && (PASSWORD || INBOX) && !onProduction && (!ONLY || process.env.CALQUE_SIGNIN_FIRST || routes.some((r) => r.isPrivate && ONLY.has(r.route)))) {
   signedIn.tried = true;
   // Screens switched by the address's # (no route of their own): the scanner sees them as one page. Files that read
   // location.hash to pick what to show are listed, so the viewer can ask the user's agent to name those screens.
@@ -675,6 +677,38 @@ if (LOGIN_URL && EMAIL && PASSWORD && !onProduction && (!ONLY || process.env.CAL
       await page.goto(origin + loginAt.pathname + loginAt.search, { waitUntil: 'networkidle2', timeout: 30000 });
       const visible = async (sel) => page.$$eval(sel, (els) => els.findIndex((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }));
       const EMAIL_SEL = 'input[type=email], input[name*=email i], input[autocomplete=username], input[name=username]', PASS_SEL = 'input[type=password]';
+      if (INBOX) {
+        // Magic link or emailed code: type Calque's address, send, then ask Calque for what arrived (90 s at most).
+        if ((await visible(EMAIL_SEL)) < 0) { // email behind a choice ("Continue with email")
+          await page.evaluate(() => { const b = [...document.querySelectorAll('button, a, [role=button]')].find((e) => /e-?mail/i.test(e.textContent || '') && e.getBoundingClientRect().width > 0); b?.click(); });
+          await new Promise((r) => setTimeout(r, 600));
+        }
+        const ei0 = await visible(EMAIL_SEL);
+        if (ei0 < 0) throw new Error('no email field on ' + loginAt.pathname);
+        const since = Date.now();
+        const field = (await page.$$(EMAIL_SEL))[ei0];
+        await field.type(EMAIL, { delay: 10 });
+        await field.press('Enter');
+        const api = (process.env.PAGEWISE_API_URL || '').replace(/\/$/, '');
+        let got = null;
+        for (let k = 0; k < 30 && !got; k++) {
+          await new Promise((r) => setTimeout(r, 3000));
+          const r = await fetch(api + '/api/signin-mail', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + process.env.PAGEWISE_TOKEN, 'user-agent': 'CalqueAction/1.0' }, body: JSON.stringify({ since }) }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+          if (r && (r.link || r.code)) got = r;
+        }
+        if (!got) throw new Error('no sign-in email reached Calque within 90 s (does the app send one to ' + EMAIL + '?)');
+        const before = page.url();
+        if (got.link) await page.goto(got.link, { waitUntil: 'networkidle2', timeout: 30000 });
+        else {
+          const CODE_SEL = 'input[autocomplete=one-time-code], input[inputmode=numeric], input[name*=code i], input[name*=otp i], input[name*=token i]';
+          const boxes = await page.$$(CODE_SEL);
+          if (!boxes.length) throw new Error('a code arrived but no code field was found');
+          if (boxes.length >= got.code.length) { for (let i = 0; i < got.code.length; i++) await boxes[i].type(got.code[i]); } else await boxes[0].type(got.code, { delay: 20 });
+          await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 20000 }).catch(() => {}), boxes[boxes.length >= got.code.length ? got.code.length - 1 : 0].press('Enter')]);
+        }
+        await new Promise((r) => setTimeout(r, 1500));
+        if (new URL(page.url()).pathname === loginAt.pathname && page.url() === before) throw new Error('the link or code did not sign in');
+      } else {
       if ((await visible(PASS_SEL)) < 0) { // password behind a toggle ("Use a password instead")
         const toggled = await page.evaluate(() => { const b = [...document.querySelectorAll('button, a, [role=button]')].find((e) => /password/i.test(e.textContent || '') && e.getBoundingClientRect().width > 0); if (b) { b.click(); return true; } return false; });
         if (toggled) await new Promise((r) => setTimeout(r, 600));
@@ -688,6 +722,7 @@ if (LOGIN_URL && EMAIL && PASSWORD && !onProduction && (!ONLY || process.env.CAL
       await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 20000 }).catch(() => {}), pass.press('Enter')]);
       await new Promise((r) => setTimeout(r, 1500));
       if ((await visible(PASS_SEL)) >= 0 && page.url() === before) throw new Error('the sign-in did not go through (wrong password, a captcha, or a second factor?)');
+      }
       // Find pages: breadth-first over links that stay on private routes, never following sign-out or destructive links.
       const privateRoutes = routes.filter((r) => r.isPrivate && !/^\/(login|signin|sign-in|signup|sign-up|register|auth|oauth)(\/|$)/.test(r.route) && (!ONLY || process.env.CALQUE_SIGNIN_FIRST || ONLY.has(r.route)));
       const perRoute = new Map(), found = [], seen = new Set();
