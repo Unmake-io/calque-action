@@ -760,6 +760,39 @@ if (LOGIN_URL && EMAIL && (PASSWORD || INBOX) && !onProduction && (!ONLY || proc
         if (!r.isPrivate) { r.isPrivate = true; r.privateBy = 'redirect'; privateRoutes.push(r); }
         return r;
       };
+      const autoViews = [];
+      async function hashScreens(pg) {
+        const BAD = /(sign-?out|log-?out|delete|remove|destroy|unsubscribe|cancel|billing|checkout)/i;
+        const cands = await pg.evaluate((bad) => {
+          const here = location.pathname, out = new Set();
+          for (const a of document.querySelectorAll('a[href]')) {
+            const h = a.getAttribute('href') || ''; let u; try { u = new URL(h, location.href); } catch { continue; }
+            if (u.origin !== location.origin || u.pathname !== here || !/^#[A-Za-z][\w-]{0,40}$/.test(u.hash) || new RegExp(bad, 'i').test(u.hash)) continue;
+            const id = decodeURIComponent(u.hash.slice(1));
+            if (document.getElementById(id) || document.getElementsByName(id).length) continue; // an anchor to a section
+            out.add(u.hash);
+          }
+          return [...out].slice(0, 15);
+        }, BAD.source).catch(() => []);
+        if (!cands.length) return [];
+        const sig = () => pg.evaluate(() => { const m = document.querySelector('main, [role=main]') || document.body; const t = (m.innerText || '').replace(/\s+/g, ' ').trim(); const w = new Set(t.toLowerCase().split(' ').filter((x) => x.length > 3)); return { len: t.length, words: [...w].slice(0, 3000), hash: location.hash }; }).catch(() => null);
+        // Same screen when most words are shared (a nav and a header around different content still differ a lot).
+        const same = (a, b) => { if (!a || !b) return false; const B = new Set(b.words); const common = a.words.filter((x) => B.has(x)).length; return common / Math.max(1, Math.max(a.words.length, b.words.length)) > 0.85; };
+        const start = await sig(), keep = [];
+        let prev = start;
+        for (const h of cands) {
+          await pg.evaluate((x) => { location.hash = x; }, h).catch(() => {});
+          await new Promise((res) => setTimeout(res, 700));
+          const now = await sig();
+          if (!now || now.hash !== h) continue; // the app put another # back: not a screen of its own
+          if (!same(now, start) && !same(now, prev)) keep.push(h);
+          prev = now;
+        }
+        await pg.evaluate(() => { location.hash = ''; }).catch(() => {});
+        await new Promise((res) => setTimeout(res, 400));
+        await pg.evaluate(() => { history.replaceState(null, '', location.pathname + location.search); }).catch(() => {});
+        return keep;
+      }
       const frontier = [new URL(page.url()).pathname];
       while (frontier.length && found.length < 40 && seen.size < 120) {
         const p0 = frontier.shift(); if (seen.has(p0)) continue; seen.add(p0);
@@ -767,6 +800,11 @@ if (LOGIN_URL && EMAIL && (PASSWORD || INBOX) && !onProduction && (!ONLY || proc
         if (r && (perRoute.get(r.route) || 0) < 2) { perRoute.set(r.route, (perRoute.get(r.route) || 0) + 1); found.push({ route: r.route, path: p0, signedIn: true, inSitemap: false }); }
         try {
           if (new URL(page.url()).pathname !== p0) await page.goto(origin + p0, { waitUntil: 'networkidle2', timeout: 30000 });
+          // Screens switched by the # (#settings, #vendors…), found without any setup: on the first page of each route,
+          // follow its # links that are not anchors to a section, and keep those that change what the page shows.
+          if (r && perRoute.get(r.route) === 1 && autoViews.length < 40) {
+            for (const h of await hashScreens(page)) if (!autoViews.some((v) => v.route === r.route && v.view === h)) autoViews.push({ route: r.route, path: p0, view: h });
+          }
           const links = await page.$$eval('a[href]', (as) => as.map((a) => a.getAttribute('href')));
           for (const h of links) {
             if (!h || /^(mailto|tel|javascript):/i.test(h) || /(sign-?out|log-?out|delete|remove|destroy|unsubscribe|cancel|billing|checkout)/i.test(h)) continue;
@@ -790,6 +828,13 @@ if (LOGIN_URL && EMAIL && (PASSWORD || INBOX) && !onProduction && (!ONLY || proc
         found.push({ route: base.route, view: hash, path: base.path + hash, signedIn: true, inSitemap: false }); views++;
       }
       if (VIEWS.length) { signedIn.views = views; signedIn.viewsMissing = viewsMissing; console.log(`Calque: ${views} app screen(s) to open${viewsMissing ? `, ${viewsMissing} whose route the test account did not reach` : ''}.`); }
+      let autoN = 0;
+      for (const v of autoViews) {
+        if (found.length >= 80) break;
+        if (found.some((f) => f.route === v.route && f.view === v.view)) continue;
+        found.push({ route: v.route, view: v.view, path: v.path + v.view, signedIn: true, inSitemap: false, autoView: true }); autoN++;
+      }
+      if (autoN) { signedIn.autoViews = autoViews.filter((v) => found.some((f) => f.autoView && f.route === v.route && f.view === v.view)).map((v) => v.route + v.view); console.log(`Calque: ${autoN} screen(s) switched by the # found on their own: ${signedIn.autoViews.join(', ')}.`); }
       const cookies = await page.cookies();
       await page.close();
       const list = found; list.next = 0;
