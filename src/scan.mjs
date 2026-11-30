@@ -417,8 +417,21 @@ async function worker(list = queue, ctx = browser, cookies = null) {
           const trials = [...text.matchAll(/(\d{1,3})[- ]day(?:s)?(?: free)? trial|essai(?: gratuit)? de (\d{1,3}) jours|(\d{1,3}) jours d['’]essai/gi)].map((m) => Number(m[1] || m[2] || m[3]));
           return { prices, trials: [...new Set(trials)] };
         })();
+        // The texts a visitor reads on this page, normalised like the source index's keys (normText in
+        // source-index.mjs: keep in step), so the index keeps what the site shows first when a repository has more
+        // texts than its cap (Privacyboard: 35,000 strings in the code, 6,000 kept)
+        const seen = (() => {
+          const norm = (t) => String(t || '').replace(/\u00a0/g, ' ').replace(/\u2019/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 120);
+          const out = new Set(), w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+          for (let n = w.nextNode(); n && out.size < 1500; n = w.nextNode()) {
+            const p = n.parentElement; if (!p || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(p.tagName)) continue;
+            const t = norm(n.nodeValue); if (t.length < 3) continue;
+            out.add(t); const all = norm(p.textContent); if (all.length >= 3) out.add(all);
+          }
+          return [...out];
+        })();
         return {
-          facts,
+          facts, seen,
           perf: { insecure, scripts, noSri, tbt: Math.round(tbt), tbtScripts, lcpImg, fontFiles, blockFonts, domSize, thirdScripts, cssFiles, ttfb: Math.round(nav.responseStart || 0), dcl: Math.round(nav.domContentLoadedEventEnd || 0), lcp: Math.round(lcp), lcpEl, cls: +cls.toFixed(3), shifts, requests: res.length + 1, bytes: { html: nav.transferSize || nav.encodedBodySize || 0, ...by }, images, blocking, thirdParty },
           agents: { fakeButtons: fake, jsonld: ld, renderedText: (document.body.innerText || '').replace(/\s+/g, ' ').trim().length },
         };

@@ -795,7 +795,7 @@ const out = {
   tailwind,
   stack: (() => { const names = new Set(); for (const d of [repo, ROOT ? path.join(repo, ROOT) : null].filter(Boolean)) { try { const pj = JSON.parse(fs.readFileSync(path.join(d, 'package.json'), 'utf8')); Object.keys({ ...pj.dependencies, ...pj.devDependencies }).forEach((n) => names.add(n)); } catch {} } return [...names].slice(0, 400); })(),
   // where each visible text and class list lives in the code, for visual edits (not for sites scanned from an address)
-  srcIndex: process.env.PAGEWISE_PUBLIC === '1' ? null : (() => { try { return buildSourceIndex(repo, ROOT); } catch { return null; } })(),
+  srcIndex: process.env.PAGEWISE_PUBLIC === '1' ? null : (() => { try { return buildSourceIndex(repo, ROOT, new Set(raw.pages.flatMap((p) => p.seen || []))); } catch { return null; } })(),
   issues, designSystem, designRules, fonts, navCount, agentReadiness: raw.site ? { llmsTxt: raw.site.llmsTxt, aiBlocked: raw.site.aiBlocked } : null,
 };
 fs.writeFileSync(path.join(outDir, 'data.json'), JSON.stringify(out));
