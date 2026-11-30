@@ -45,6 +45,7 @@ export function measureEdits(items) {
       }
       if (p === 'display') { props[p] = !els.length || els.every((e) => !e.getClientRects().length || getComputedStyle(e).display === 'none' || getComputedStyle(e).visibility === 'hidden') ? 'done' : 'not'; continue; }
       // An element the edit adds: found by its tag and text, after the element it follows.
+      if (p === 'insert' && c.to?.kind === 'described') continue; // described in words: nothing to measure
       if (p === 'insert') {
         const t = c.to || {}, anchor = q(t.afterSelector)[0] || (t.afterText ? q(t.afterTag || '*').find((e) => norm(e.textContent).includes(norm(t.afterText).slice(0, 40))) : null);
         const want = t.kind === 'image' ? [...document.images] : q(it.tag).filter((e) => norm(e.textContent).includes(norm(t.text).slice(0, 40)));
