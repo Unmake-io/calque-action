@@ -29,7 +29,7 @@ export async function review({ data, site, prodSite, only, repo, out, event }) {
   let md = `${MARK}\n### Calque review\n\n`;
 
   if (blocked && blocked >= scanned.length / 2) {
-    md += `The preview at ${site} asks for a sign-in, so Calque could not read it. Connect Vercel in Calque (one click, it creates the access for you), or add the project's Vercel "Protection Bypass for Automation" secret as \`vercel-bypass-secret\`.\n`;
+    md += `The preview at ${site} asks for a sign-in, so Calque could not read it. Connect Vercel in Calque, then add a "Protection Bypass for Automation" on the Vercel project (Settings › Deployment Protection): Calque reads it from there, nothing to copy.\n`;
     return publish(md, event, out);
   }
 

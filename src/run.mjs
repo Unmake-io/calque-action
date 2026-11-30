@@ -114,7 +114,7 @@ if (kind === 'review') {
   const loc = r?.headers.get('location') || '';
   if (r && (r.status === 401 || r.status === 403 || /vercel\.com\/(sso|login)/.test(loc))) {
     const vercelHost = /\.vercel\.app$/.test(new URL(site).host) || /vercel/i.test(r.headers.get('server') || '') || /vercel\.com/.test(loc);
-    console.log(`Calque: the preview ${site} needs a sign-in (${r.status}). ` + (vercelHost ? 'Connect Vercel in Calque so reviews get past Vercel sign-in. ' : 'Make previews public, or give Calque a way in. ') + 'Skipping.');
+    console.log(`Calque: the preview ${site} needs a sign-in (${r.status}). ` + (vercelHost ? 'Connect Vercel in Calque, then add a Protection Bypass for Automation on the Vercel project (Settings › Deployment Protection): Calque reads it. ' : 'Make previews public, or give Calque a way in. ') + 'Skipping.');
     await previewAccess({ code: 'protected', host: vercelHost ? 'vercel' : new URL(site).host, url: site }); process.exit(0);
   }
   await previewAccess(null);
