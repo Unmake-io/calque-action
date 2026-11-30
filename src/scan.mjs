@@ -65,6 +65,9 @@ fs.mkdirSync(path.join(outDir, 'thumbs'), { recursive: true });
 let routes = readRoutes(repo);
 let pub = routes.filter((r) => !r.isPrivate);
 
+// Time spent in each phase of the scan, in ms (raw.json `phases`, then the report's stats.timing): where a slow scan goes.
+const PHASES = {}; let phaseAt = Date.now();
+const phase = (k) => { const n = Date.now(); PHASES[k] = (PHASES[k] || 0) + n - phaseAt; phaseAt = n; };
 // 1. Sitemaps
 async function sitemapUrls(u, seen = new Set()) {
   if (seen.has(u)) return [];
@@ -129,6 +132,7 @@ for (const r of byRoute.values()) {
 }
 if (MAX_PAGES && queue.length > MAX_PAGES) { queue.sort((a, b) => (a.path === '/' ? -1 : b.path === '/' ? 1 : a.path.split('/').length - b.path.split('/').length)); queue.length = MAX_PAGES; }
 
+phase('sitemap');
 // 4. Scan
 const browser = await puppeteer.launch({ executablePath: process.env.PAGEWISE_CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox', '--disable-dev-shm-usage'] });
 const results = [];
@@ -616,6 +620,7 @@ const preProbe = new Map(); let preStop = false;
 })().catch(() => {});
 await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
 
+phase('render');
 // Signed-in pages (optional): with a test account the user gave, on a preview or staging only. Sign in once, follow the
 // links between private routes to find real pages (one or two per route), then scan them like the others.
 function hashNavFiles() {
@@ -713,6 +718,7 @@ if (LOGIN_URL && EMAIL && PASSWORD && !onProduction && (!ONLY || process.env.CAL
 }
 await browser.close();
 
+phase('signedIn');
 // Agents that do not run JavaScript see the raw HTML: compare its text with what the browser rendered.
 const textOf = (html) => (html.match(/<body[\s\S]*<\/body>/i)?.[0] || html).replace(/<(script|style|noscript|template)[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&[a-z#0-9]+;/gi, ' ').replace(/\s+/g, ' ').trim().length;
 let ri = 0;
@@ -728,6 +734,7 @@ try { const l = await fetch(origin + '/llms.txt', fetchOpts); site.llmsTxt = l.o
 }
 
 
+phase('agents');
 // Indexation: every URL the site points to (internal links of scanned pages, and on full scans the whole sitemap)
 // gets a light request, redirects followed by hand, so 404s, redirect chains and noindex headers show up without
 // loading those pages in the browser.
@@ -781,6 +788,7 @@ preStop = true; // the rest is checked here, once
   if (toCheck.size > list.length) console.log(`Indexing check: ${toCheck.size} URLs, the first ${list.length} were checked.`);
   await Promise.all(Array.from({ length: sameHost ? 2 : 16 }, async () => { while (k < list.length) { const p = list[k++]; const c = toCheck.get(p); checked[p] = { ...(await ((c.fromSitemap && preProbe.get(p)) || probe(p, c.fromSitemap))), fromSitemap: c.fromSitemap, route: c.route, from: [...c.from].slice(0, 20) }; } })); }
 
+phase('links');
 // Share previews: each Open Graph / X image is fetched once, reading only its first bytes for the dimensions.
 function imageSize(b) {
   if (b[0] === 0x89 && b[1] === 0x50) return { w: b.readUInt32BE(16), h: b.readUInt32BE(20), type: 'png' };
@@ -814,6 +822,7 @@ const shareImages = {};
   await Promise.all(Array.from({ length: 8 }, async () => { while (k < list.length) { const u = list[k++]; shareImages[u] = await probeImage(u); } })); }
 console.log(`\nlink and sitemap checks: ${Object.keys(checked).length} URLs, share images: ${Object.keys(shareImages).length}, ${Math.round((Date.now() - tProbe) / 1000)}s`);
 
+phase('share');
 // Delivery: compression and caching of the HTML and the site's own scripts and stylesheets, and the weight of
 // third-party scripts (their sizes are hidden from the page's timing API without Timing-Allow-Origin, so they are
 // fetched once here). Read-only GET requests.
@@ -831,6 +840,7 @@ if (!ONLY) {
 }
 site.delivery = delivery;
 
+phase('delivery');
 // Security, from outside like any visitor: HTTPS redirect, files that should never be public, CORS, public source
 // maps, and secrets shipped in the site's own JavaScript or HTML. Read-only requests; findings are masked.
 const security = { httpRedirect: null, exposed: [], cors: null, sourceMaps: [], secrets: [], adminLogin: [], deps: null, openData: [], cert: null, email: null, securityTxt: null };
@@ -918,6 +928,7 @@ if (!REVIEW && !ONLY && !PUBLIC_SCAN) {
   } catch (e) { security.deps = { error: String(e.message || e).slice(0, 120) }; }
   const seen = new Set(); security.secrets = security.secrets.filter((x) => { const k = x.type + x.value; if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 30);
 }
+phase('security');
 for (const r of results) delete r.rawHtml;
 site.security = security;
 site.signedIn = signedIn;
@@ -963,11 +974,13 @@ for (const r of results) {
   r.css = [...new Set([...html.matchAll(/__PW_CSS__\/([0-9a-f]+)\.css/g)].map((m) => m[1]))];
 }
 
-fs.writeFileSync(path.join(outDir, 'raw.json'), JSON.stringify({ origin, review: REVIEW, framework, inferred: !framework, appRoot, tokens, site, partial: !!ONLY, scannedRoutes: ONLY ? [...ONLY] : null, scannedAt: new Date().toISOString(), routes: [...byRoute.values()], unmatched, sitemapCount: sitemap.size, privateRoutes: routes.filter((r) => r.isPrivate).map((r) => ({ route: r.route, file: r.file })), pages: results }, null, 1));
+phase('css');
+fs.writeFileSync(path.join(outDir, 'raw.json'), JSON.stringify({ origin, phases: PHASES, review: REVIEW, framework, inferred: !framework, appRoot, tokens, site, partial: !!ONLY, scannedRoutes: ONLY ? [...ONLY] : null, scannedAt: new Date().toISOString(), routes: [...byRoute.values()], unmatched, sitemapCount: sitemap.size, privateRoutes: routes.filter((r) => r.isPrivate).map((r) => ({ route: r.route, file: r.file })), pages: results }, null, 1));
 const timed = results.filter((r) => r.timing && !r.reused).sort((a, b) => b.timing.total - a.timing.total);
 const sum = (k) => Math.round(timed.reduce((n, r) => n + (r.timing[k] || 0), 0) / 1000);
 { const ch = results.filter((r) => /challenged by the host/.test(r.error || '')).length;
   if (ch) console.log(`::warning::Calque: ${ch} of ${results.length} pages were answered by the host's traffic protection (a challenge page), not by the site, and were not audited. Allow CalqueBot in the host's firewall, or run the scan again later.`); }
 console.log('\nscanned', results.length, 'pages (' + results.filter((r) => r.reused).length + ' unchanged, results reused); sitemap', sitemap.size, 'urls; unmatched', unmatched.length);
 console.log(`browser time: load ${sum('load')}s · read ${sum('read')}s · axe ${sum('axe')}s · capture ${sum('capture')}s`);
+console.log('phases: ' + Object.entries(PHASES).map(([k, v]) => `${k} ${(v / 1000).toFixed(1)}s`).join(' · '));
 console.log('slowest:', timed.slice(0, 5).map((r) => `${r.path} ${(r.timing.total / 1000).toFixed(1)}s`).join(', '));

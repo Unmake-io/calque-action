@@ -16,6 +16,7 @@ import './api-retry.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+const RUN_START = Date.now();
 import { fileURLToPath } from 'node:url';
 import { readRoutes } from './routes.mjs';
 
@@ -201,10 +202,15 @@ if (process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TOKEN) {
   if (all.length) { fs.writeFileSync(editsFile, JSON.stringify(all)); console.log(`Calque: checking ${all.length} set(s) of visual edits.`); }
 }
 const env = { ...process.env, PAGEWISE_EDITS: fs.existsSync(editsFile) ? editsFile : '', PAGEWISE_KIND: kind, PAGEWISE_PRODUCTION_URL: moved ? moved.to : prodSite, PAGEWISE_PREV: fs.existsSync(prevFile) ? prevFile : '', ...(only ? { PAGEWISE_ONLY: [...only].join(',') } : {}) };
+// Where the run's time goes, in ms: before the scan (Calque API calls, git), the scanner's own phases, analysis, upload.
+const runPhases = { prepare: Date.now() - RUN_START }; let runAt = Date.now();
 execFileSync(process.execPath, [path.join(here, 'scan.mjs'), repo, site, out], { stdio: 'inherit', env });
+runPhases.scan = Date.now() - runAt; runAt = Date.now();
 execFileSync(process.execPath, [path.join(here, 'analyze.mjs'), repo, out], { stdio: 'inherit', env });
+runPhases.analyze = Date.now() - runAt; runAt = Date.now();
 
 const data = JSON.parse(fs.readFileSync(path.join(out, 'data.json'), 'utf8'));
+try { const sp = JSON.parse(fs.readFileSync(path.join(out, 'raw.json'), 'utf8')).phases; data.stats.timing = { ...runPhases, ...(sp ? { phases: sp } : {}) }; } catch { data.stats.timing = { ...runPhases }; }
 if (moved) data.moved = moved;
 const meta = { repository: process.env.GITHUB_REPOSITORY, sha: process.env.GITHUB_SHA, environment: process.env.PAGEWISE_ENVIRONMENT || null, site, partial: !!only, routes: only ? [...only] : null };
 fs.writeFileSync(path.join(out, 'meta.json'), JSON.stringify(meta, null, 1));
@@ -308,6 +314,7 @@ async function upload(data, meta, only, token = process.env.PAGEWISE_TOKEN) {
     return ok;
   }
   const { scanId, uploads, css } = await res.json();
+  const upAt = Date.now();
   console.log('Calque: report stored (scan ' + scanId + '). Uploading snapshots…');
   // Snapshots and stylesheets go straight to storage with one-time tokens; Calque only records where they landed.
   const { put } = await import('@vercel/blob');
@@ -365,5 +372,6 @@ async function upload(data, meta, only, token = process.env.PAGEWISE_TOKEN) {
   const c = await fetch(api + '/api/scans/' + scanId + '/captures', { method: 'POST', headers: { 'content-type': 'application/json', ...auth }, body: JSON.stringify({ captures, changes }) });
   if (changes.length) console.log(`Calque: ${changes.length} page(s) changed since the previous scan: ${changes.slice(0, 8).map((x) => x.path).join(', ')}${changes.length > 8 ? '…' : ''}`);
   console.log('Calque: ' + Object.keys(captures).length + ' page snapshots saved' + (c.ok ? '.' : ' (recording them failed: ' + c.status + ').'));
+  console.log(`Calque: timing: prepare ${(data.stats.timing?.prepare / 1000 || 0).toFixed(1)}s · scan ${(data.stats.timing?.scan / 1000 || 0).toFixed(1)}s · analyze ${(data.stats.timing?.analyze / 1000 || 0).toFixed(1)}s · snapshots ${((Date.now() - upAt) / 1000).toFixed(1)}s · total ${((Date.now() - RUN_START) / 1000).toFixed(1)}s`);
   return true;
 }
