@@ -775,7 +775,7 @@ if (LOGIN_URL && EMAIL && (PASSWORD || INBOX) && !onProduction && (!ONLY || proc
           return [...out].slice(0, 15);
         }, BAD.source).catch(() => []);
         if (!cands.length) return [];
-        const sig = () => pg.evaluate(() => { const m = document.querySelector('main, [role=main]') || document.body; const t = (m.innerText || '').replace(/\s+/g, ' ').trim(); const w = new Set(t.toLowerCase().split(' ').filter((x) => x.length > 3)); return { len: t.length, words: [...w].slice(0, 3000), hash: location.hash }; }).catch(() => null);
+        const sig = () => pg.evaluate(() => { const t = (document.body.innerText || '').replace(/\s+/g, ' ').trim(); const w = new Set(t.toLowerCase().split(' ').filter((x) => x.length > 3)); return { len: t.length, words: [...w].slice(0, 3000), hash: location.hash }; }).catch(() => null);
         // Same screen when most words are shared (a nav and a header around different content still differ a lot).
         // Same screen unless enough words came or went: a sidebar or page list shown on every screen weighs nothing here.
         const same = (a, b) => { if (!a || !b) return false; const A = new Set(a.words), B = new Set(b.words); let d = 0; for (const x of A) if (!B.has(x)) d++; for (const x of B) if (!A.has(x)) d++; return d < Math.max(25, 0.08 * Math.max(A.size, B.size)); };
