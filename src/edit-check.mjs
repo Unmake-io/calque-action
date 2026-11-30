@@ -20,6 +20,25 @@ export function measureEdits(items) {
   // a place first (same parent, then up to three levels), so a "Start free" in the hero is not taken for the header's.
   const sq = (s) => norm(s).replace(/\s+/g, '').toLowerCase();
   const near = (place, tag, ok) => { for (let a = place, k = 0; a && k < 4; a = a.parentElement, k++) { const hit = [...a.querySelectorAll(tag || '*')].find(ok); if (hit) return hit; } return q(tag || '*').find(ok) || null; };
+  let stateCss = null;
+  const forceState = (els, state) => {
+    if (!stateCss) {
+      const out = [], RX = /:(hover|focus-visible|focus-within|focus)\b/;
+      const re = (sel) => sel.replace(/:hover\b/g, '.cq-hover').replace(/:focus-within\b/g, '.cq-focus-within').replace(/:focus-visible\b/g, '.cq-focus').replace(/:focus\b/g, '.cq-focus');
+      const walk = (rules, wrap) => { for (const r of rules) {
+        if (r.cssRules && r.media) { walk(r.cssRules, (x) => wrap(`@media ${r.media.mediaText}{${x}}`)); continue; }
+        if (r.selectorText && RX.test(r.selectorText)) { const s2 = r.selectorText.split(',').filter((x) => RX.test(x)).map(re).join(','); if (s2) out.push(wrap(`${s2}{${r.style.cssText}}`)); }
+      } };
+      for (const sh of document.styleSheets) { try { walk(sh.cssRules, (x) => x); } catch {} }
+      stateCss = document.createElement('style'); stateCss.textContent = out.join('\n'); document.head.append(stateCss);
+    }
+    const marked = [];
+    for (const el of els) {
+      if (state === 'hover') for (let e = el; e && e !== document.documentElement; e = e.parentElement) { e.classList.add('cq-hover'); marked.push([e, 'cq-hover']); }
+      else { el.classList.add('cq-focus'); marked.push([el, 'cq-focus']); for (let e = el.parentElement; e && e !== document.documentElement; e = e.parentElement) { e.classList.add('cq-focus-within'); marked.push([e, 'cq-focus-within']); } }
+    }
+    return () => { for (const [e, c] of marked) e.classList.remove(c); };
+  };
   const out = items.map((it) => {
     let els = q(it.scope === 'all' && it.group ? it.group : it.selector);
     // The agent's change may move the element (a wrapper added, siblings reordered): find it again by tag and text.
@@ -33,6 +52,8 @@ export function measureEdits(items) {
       els = q(it.tag).filter((e) => want.some((t) => norm(e.textContent).includes(t))).slice(0, it.scope === 'all' ? 999 : 1);
     }
     const props = {};
+    // An edit made on a state (hover, focus): the page's own state rules switched on as classes while it is measured.
+    const forced = it.state ? forceState(els, it.state) : null;
     for (const [p, c] of Object.entries(it.changes || {})) {
       if (p === 'note') continue; // a comment cannot be measured
       // Deleted: no longer in the page. A match whose text differs is a sibling that moved into its place, not the
@@ -102,9 +123,10 @@ export function measureEdits(items) {
       const n = ok.filter(Boolean).length;
       props[p] = n === ok.length ? 'done' : n ? 'partial' : 'not';
     }
+    forced?.();
     return { found: els.length, props };
   });
-  probe.remove();
+  probe.remove(); stateCss?.remove();
   return out;
 }
 
