@@ -37,11 +37,14 @@ const looksLikeText = (t) => {
 
 export function buildSourceIndex(repo, root = '') {
   const base = path.join(repo, root || '.');
-  const texts = new Map(), classes = new Map();
+  const texts = new Map(), classes = new Map(), comps = {};
   const add = (m, k, loc, cap) => { if (!k) return; const v = m.get(k); if (v) { if (v.length < 3 && !v.includes(loc)) v.push(loc); v.n = (v.n || 1) + 1; } else if (m.size < cap) m.set(k, [loc]); };
   for (const rel of files(base, repo)) {
     let src = ''; try { const st = fs.statSync(path.join(repo, rel)); if (st.size > MAX_BYTES) continue; src = fs.readFileSync(path.join(repo, rel), 'utf8'); } catch { continue; }
     const lines = src.split('\n'); const md = /\.mdx?$/.test(rel);
+    // where each component starts (export function Hero, const Card = (…) =>, Vue/Svelte/Astro: the file itself), so a
+    // line can be named after the component that holds it
+    if (/\.(tsx|jsx)$/.test(rel)) { const cs = []; lines.forEach((l, i) => { const m = l.match(/^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+([A-Z]\w*)|^\s*(?:export\s+)?const\s+([A-Z]\w*)\s*(?::[^=]+)?=\s*(?:\([^)]*\)|\w+)\s*=>/); if (m) cs.push([i + 1, m[1] || m[2]]); }); if (cs.length && Object.keys(comps).length < 1500) comps[rel] = cs.slice(0, 60); }
     lines.forEach((line, i) => {
       const loc = `${rel}:${i + 1}`;
       // class lists: class="…", className="…", class:list, cn("…"), clsx("…"), tw`…`
@@ -61,5 +64,5 @@ export function buildSourceIndex(repo, root = '') {
     });
   }
   const out = (m) => Object.fromEntries([...m].map(([k, v]) => [k, v.n > 1 ? [...v, v.n] : [...v]]));
-  return { v: 1, root: root || '', texts: out(texts), classes: out(classes) };
+  return { v: 1, root: root || '', texts: out(texts), classes: out(classes), comps };
 }
