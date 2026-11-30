@@ -761,38 +761,89 @@ if (LOGIN_URL && EMAIL && (PASSWORD || INBOX) && !onProduction && (!ONLY || proc
         return r;
       };
       const autoViews = [];
-      async function hashScreens(pg) {
+      // Names of # screens read from the code: files that listen to the # (public/*.html too), their '#name' strings and the
+      // lists or comparisons of names near location.hash. Each one is visited before it counts, so a wrong guess costs a visit.
+      const codeHashNames = (() => {
+        const names = new Set(), root = path.join(repo, appRoot || '');
+        const RX = /addEventListener\(\s*['"]hashchange|\bonhashchange\b|useLocation\(\)\.hash|location\.hash/;
+        let n = 0, files = 0;
+        const take = (src) => {
+          for (const m of src.matchAll(/['"`]#([A-Za-z][\w-]{1,40})['"`]/g)) names.add(m[1]);
+          for (const m of src.matchAll(/location\.hash|hashchange/g)) {
+            const win = src.slice(Math.max(0, m.index - 1500), m.index + 1500);
+            for (const arr of win.matchAll(/\[\s*((?:['"][a-z][\w-]{1,30}['"]\s*,\s*){2,}['"][a-z][\w-]{1,30}['"])\s*,?\s*\]/gi)) for (const x of arr[1].matchAll(/['"]([\w-]+)['"]/g)) names.add(x[1]);
+            for (const x of win.matchAll(/(?:hash|view|tab|screen)\w*\s*={2,3}\s*['"]#?([a-z][\w-]{1,30})['"]|case\s+['"]#?([a-z][\w-]{1,30})['"]\s*:/gi)) names.add(x[1] || x[2]);
+          }
+        };
+        const walk = (d) => {
+          if (n > 6000 || files > 30) return;
+          let es = []; try { es = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+          for (const e of es) {
+            if (e.name.startsWith('.') || ['node_modules', 'dist', 'build', 'out', 'coverage', 'test', 'tests', '__tests__'].includes(e.name)) continue;
+            const f = path.join(d, e.name);
+            if (e.isDirectory()) walk(f);
+            else if (/\.(tsx?|jsx?|vue|svelte|html)$/.test(e.name) && !/\.(test|spec)\./.test(e.name)) { n++; try { const t = fs.readFileSync(f, 'utf8'); if (t.length < 3e6 && RX.test(t)) { files++; take(t); } } catch {} }
+          }
+        };
+        try { walk(root); } catch {}
+        return [...names].filter((x) => !/^[0-9a-f]{3,8}$/i.test(x)).filter((x) => !/(sign-?out|log-?out|delete|remove|destroy|unsubscribe|cancel|billing|checkout)/i.test(x)).slice(0, 30).map((x) => '#' + x);
+      })();
+      async function hashScreens(pg, fromCode = false) {
         const BAD = /(sign-?out|log-?out|delete|remove|destroy|unsubscribe|cancel|billing|checkout)/i;
-        const cands = await pg.evaluate((bad) => {
+        const linked = await pg.evaluate((bad) => {
           const here = location.pathname, out = new Set();
           for (const a of document.querySelectorAll('a[href]')) {
             const h = a.getAttribute('href') || ''; let u; try { u = new URL(h, location.href); } catch { continue; }
             if (u.origin !== location.origin || u.pathname !== here || !/^#[A-Za-z][\w-]{0,40}$/.test(u.hash) || new RegExp(bad, 'i').test(u.hash)) continue;
-            const id = decodeURIComponent(u.hash.slice(1));
-            if (document.getElementById(id) || document.getElementsByName(id).length) continue; // an anchor to a section
             out.add(u.hash);
           }
           return [...out].slice(0, 15);
         }, BAD.source).catch(() => []);
-        if (!cands.length) return [];
-        const sig = () => pg.evaluate(() => { const t = (document.body.innerText || '').replace(/\s+/g, ' ').trim(); const w = new Set(t.toLowerCase().split(' ').filter((x) => x.length > 3)); return { len: t.length, words: [...w].slice(0, 3000), hash: location.hash }; }).catch(() => null);
-        // Same screen when most words are shared (a nav and a header around different content still differ a lot).
-        // Same screen unless enough words came or went: a sidebar or page list shown on every screen weighs nothing here.
-        const same = (a, b) => { if (!a || !b) return false; const A = new Set(a.words), B = new Set(b.words); let d = 0; for (const x of A) if (!B.has(x)) d++; for (const x of B) if (!A.has(x)) d++; return d < Math.max(12, 0.04 * Math.max(A.size, B.size)); };
-        // Screens often render after a fetch: wait until two readings agree (2.8 s at most).
-        const settled = async () => { let a = await sig(); for (let i = 0; i < 7; i++) { await new Promise((res) => setTimeout(res, 400)); const b = await sig(); if (b && a && b.len === a.len && b.words.length === a.words.length) return b; a = b; } return a; };
-        const start = await settled(), keep = [], kept = [];
-        for (const h of cands) {
+        // Code names are tried only where the page already switches screens by the # (a link to one, or a # name of its own).
+        const cands = [...new Set([...linked, ...(fromCode && linked.length ? codeHashNames : [])])]
+          .filter((h) => h.length > 1).slice(0, 40);
+        const anchors = await pg.evaluate((hs) => hs.filter((h) => { const id = decodeURIComponent(h.slice(1)); return !!(document.getElementById(id) || document.getElementsByName(id).length); }), cands).catch(() => []);
+        const list = cands.filter((h) => !anchors.includes(h)); // an anchor to a section of the page
+        if (!list.length) return [];
+        // What the screen shows: its words, and its structure (headings, tables, forms, panels), so a nearly empty screen
+        // with its own heading still differs from another one.
+        const sig = () => pg.evaluate(() => {
+          const t = (document.body.innerText || '').replace(/\s+/g, ' ').trim();
+          const words = [...new Set(t.toLowerCase().split(' ').filter((x) => x.length > 3))].slice(0, 3000);
+          const struct = [];
+          for (const e of document.querySelectorAll('h1,h2,h3,h4,table,form,section,article,canvas,[role=tabpanel],[role=dialog]')) {
+            const r = e.getBoundingClientRect(); if (!r.width || !r.height || getComputedStyle(e).visibility === 'hidden') continue;
+            struct.push(e.tagName + '.' + ((e.getAttribute('class') || '').split(/\s+/)[0] || '') + ':' + (/^H\d$/.test(e.tagName) ? (e.textContent || '').trim().slice(0, 40) : ''));
+            if (struct.length > 400) break;
+          }
+          return { words, struct: [...new Set(struct)], hash: location.hash };
+        }).catch(() => null);
+        const diff = (a, b) => { const A = new Set(a), B = new Set(b); let d = 0; for (const x of A) if (!B.has(x)) d++; for (const x of B) if (!A.has(x)) d++; return { d, size: Math.max(A.size, B.size) }; };
+        const same = (a, b) => {
+          if (!a || !b) return false;
+          const w = diff(a.words, b.words), st = diff(a.struct, b.struct);
+          return w.d < Math.max(12, 0.04 * w.size) && st.d < Math.max(2, 0.15 * st.size);
+        };
+        // Screens often render after a fetch: wait for the network to go quiet, then for two readings that agree.
+        const settled = async () => {
+          await pg.waitForNetworkIdle({ idleTime: 500, timeout: 5000 }).catch(() => {});
+          let a = await sig();
+          for (let i = 0; i < 8; i++) { await new Promise((res) => setTimeout(res, 350)); const b = await sig(); if (b && a && !diff(a.words, b.words).d && !diff(a.struct, b.struct).d) return b; a = b; }
+          return a;
+        };
+        const start = await settled(), kept = [];
+        for (const h of list) {
           await pg.evaluate((x) => { location.hash = x; }, h).catch(() => {});
           const now = await settled();
           if (!now) continue;
           if (now.hash && now.hash !== h) continue; // the app put another # back: an alias of another screen
-          if (!same(now, start) && !kept.some((k) => same(now, k))) { keep.push(h); kept.push(now); }
+          if (!same(now, start) && !kept.some((k) => same(now, k.sig))) kept.push({ h, sig: now });
         }
+        // Back to the default screen, read again once settled: a # that only shows the default (#home, #pages) is not a screen.
         await pg.evaluate(() => { location.hash = ''; }).catch(() => {});
-        await new Promise((res) => setTimeout(res, 400));
+        const end = await settled();
         await pg.evaluate(() => { history.replaceState(null, '', location.pathname + location.search); }).catch(() => {});
-        return keep;
+        return kept.filter((k) => !same(k.sig, end)).map((k) => k.h);
       }
       const frontier = [new URL(page.url()).pathname];
       while (frontier.length && found.length < 40 && seen.size < 120) {
@@ -804,7 +855,7 @@ if (LOGIN_URL && EMAIL && (PASSWORD || INBOX) && !onProduction && (!ONLY || proc
           // Screens switched by the # (#settings, #vendors…), found without any setup: on the first page of each route,
           // follow its # links that are not anchors to a section, and keep those that change what the page shows.
           if (r && perRoute.get(r.route) === 1 && autoViews.length < 40) {
-            for (const h of await hashScreens(page)) if (!autoViews.some((v) => v.route === r.route && v.view === h)) autoViews.push({ route: r.route, path: p0, view: h });
+            for (const h of await hashScreens(page, true)) if (!autoViews.some((v) => v.route === r.route && v.view === h)) autoViews.push({ route: r.route, path: p0, view: h });
           }
           const links = await page.$$eval('a[href]', (as) => as.map((a) => a.getAttribute('href')));
           for (const h of links) {
