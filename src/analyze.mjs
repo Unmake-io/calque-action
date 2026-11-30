@@ -778,7 +778,7 @@ for (const p of pages.filter((x) => x.signedIn)) tree.push({ type: 'page', group
 
 const out = {
   site: raw.origin, repo: process.env.GITHUB_REPOSITORY || (process.env.PAGEWISE_PUBLIC === '1' ? null : path.basename(path.resolve(repo))), scannedAt: raw.scannedAt,
-  stats: { routes: raw.routes.length + raw.privateRoutes.length, publicRoutes: raw.routes.length, privateRoutes: raw.privateRoutes.length, sitemapUrls: raw.sitemapCount, scanned: pages.length, issues: issues.length },
+  stats: { routes: raw.routes.length + raw.privateRoutes.length, publicRoutes: raw.routes.length, privateRoutes: raw.privateRoutes.length, sitemapUrls: raw.sitemapCount, scanned: pages.length, issues: issues.length, notInCode: (raw.notInCode || []).length },
   tree, privateRoutes: raw.privateRoutes.map((r) => ({ ...r, scanned: pages.some((p) => p.signedIn && p.route === r.route) })), signedIn: raw.site?.signedIn || null,
   pages: Object.fromEntries(pages.map((p) => [p.path, {
     path: p.path, route: p.route, file: routeInfo.get(p.route)?.file, id: p.id, status: p.status, finalPath: p.finalPath, redirected: p.redirected,

@@ -122,6 +122,29 @@ if (!routes.length) {
   console.log(`Routes inferred from the site's URLs (${routes.length}): no Next.js, Astro, SvelteKit or Nuxt pages found in the code.`);
 }
 
+// Safety net (30 Nov 2026: Calque's own home page, served by a route handler, was missing from its list): the code is
+// read for routes, but the site has the last word. The home page, the sitemap's URLs and the home page's links that no
+// route of the code matches are added as routes found on the site (`notInCode`), grouped like inferred ones, so a routing
+// convention Calque does not read (route handlers, rewrites, middleware, a CMS) never hides a page.
+let NOTINCODE = [];
+if (routes.length) {
+  const host = new URL(origin).host, cand = new Set(['/']);
+  for (const u of sitemap) { try { if (new URL(u).host === host) cand.add(norm(u)); } catch {} }
+  try {
+    const html = (await served('/')).html || '';
+    for (const m of html.matchAll(/<a\b[^>]*\bhref\s*=\s*["']([^"'#?]+)["']/gi)) {
+      try { const u = new URL(m[1], origin); if (u.host === host && !/\.(pdf|png|jpe?g|webp|gif|svg|zip|xml|txt|json|ico|css|js)$/i.test(u.pathname)) cand.add(norm(u.href)); } catch {}
+    }
+  } catch {}
+  const missing = [...cand].filter((p) => !matchRoute(routes, p)).slice(0, 200);
+  if (missing.length) {
+    const found = inferRoutes(missing).map((r) => ({ ...r, notInCode: true }));
+    routes.push(...found); pub = routes.filter((r) => !r.isPrivate);
+    NOTINCODE = found.map((r) => r.route);
+    console.log(`Pages found on the site but not in the code's routes (${found.length}): ${NOTINCODE.slice(0, 10).join(', ')}${found.length > 10 ? '…' : ''}`);
+  }
+}
+
 // 2. Map sitemap URLs to routes
 const byRoute = new Map(pub.map((r) => [r.route, { ...r, sitemapUrls: [] }]));
 const unmatched = [];
@@ -1190,7 +1213,7 @@ for (const r of results) {
 }
 
 phase('css');
-fs.writeFileSync(path.join(outDir, 'raw.json'), JSON.stringify({ origin, phases: PHASES, review: REVIEW, framework, inferred: !framework, appRoot, tokens, site, partial: !!ONLY, scannedRoutes: ONLY ? [...ONLY] : null, scannedAt: new Date().toISOString(), routes: [...byRoute.values()], unmatched, sitemapCount: sitemap.size, privateRoutes: routes.filter((r) => r.isPrivate).map((r) => ({ route: r.route, file: r.file })), pages: results }, null, 1));
+fs.writeFileSync(path.join(outDir, 'raw.json'), JSON.stringify({ origin, notInCode: NOTINCODE, phases: PHASES, review: REVIEW, framework, inferred: !framework, appRoot, tokens, site, partial: !!ONLY, scannedRoutes: ONLY ? [...ONLY] : null, scannedAt: new Date().toISOString(), routes: [...byRoute.values()], unmatched, sitemapCount: sitemap.size, privateRoutes: routes.filter((r) => r.isPrivate).map((r) => ({ route: r.route, file: r.file })), pages: results }, null, 1));
 const timed = results.filter((r) => r.timing && !r.reused).sort((a, b) => b.timing.total - a.timing.total);
 const sum = (k) => Math.round(timed.reduce((n, r) => n + (r.timing[k] || 0), 0) / 1000);
 { const ch = results.filter((r) => /challenged by the host/.test(r.error || '')).length;
