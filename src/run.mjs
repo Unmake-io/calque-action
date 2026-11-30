@@ -65,7 +65,24 @@ if (kind === 'review' && process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TO
   } catch {}
   if (ctx?.bypass) { console.log('::add-mask::' + ctx.bypass); if (!process.env.VERCEL_BYPASS_SECRET) process.env.VERCEL_BYPASS_SECRET = ctx.bypass; }
 }
-const site = (kind === 'review' ? ((evName === 'deployment_status' ? previewUrl() : '') || ctx?.previewUrl || previewUrl() || '') : prodSite).replace(/\/$/, '');
+// Domain change (30 Nov 2026): when the production address now sends visitors elsewhere for good (301 or 308, every
+// hop, to another host that answers 200), the site moved. This scan reads the new address, so its pages and issues
+// are the real ones, and the report says where the site went; Calque then offers to switch the project to it.
+let moved = null;
+if (kind === 'production' && prodSite) {
+  try {
+    let cur = prodSite + '/', r = null, hops = 0, perm = true;
+    while (hops < 5) {
+      r = await fetch(cur, { redirect: 'manual', headers: { 'user-agent': 'CalqueBot/1.0 (+https://getcalque.com)' }, signal: AbortSignal.timeout(20000) });
+      const loc = r.headers.get('location');
+      if (r.status >= 300 && r.status < 400 && loc) { if (r.status !== 301 && r.status !== 308) perm = false; cur = new URL(loc, cur).href; hops++; continue; }
+      break;
+    }
+    const to = new URL(cur);
+    if (hops && perm && r?.status === 200 && to.protocol === 'https:' && to.host !== new URL(prodSite).host && !/(^|\/)(log-?in|sign-?in|auth|sso|account)(\/|$)/i.test(to.pathname)) { moved = { from: prodSite, to: to.origin, hops }; console.log(`Calque: ${prodSite} now redirects permanently to ${to.origin}: scanning ${to.origin}. Switch the project to it in Calque (and the CALQUE_SITE_URL variable).`); }
+  } catch {}
+}
+const site = (kind === 'review' ? ((evName === 'deployment_status' ? previewUrl() : '') || ctx?.previewUrl || previewUrl() || '') : moved ? moved.to : prodSite).replace(/\/$/, '');
 // Previews need nothing to set up when the host sends its URL with the deployment and the preview is public. When one
 // of the two fails, Calque is told why, and suggests connecting the host (Vercel) only then.
 async function previewAccess(issue) {
@@ -183,11 +200,12 @@ if (process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TOKEN) {
   const all = [...await get(process.env.PAGEWISE_TOKEN, 'production'), ...(stagingToken ? await get(stagingToken, 'staging') : [])];
   if (all.length) { fs.writeFileSync(editsFile, JSON.stringify(all)); console.log(`Calque: checking ${all.length} set(s) of visual edits.`); }
 }
-const env = { ...process.env, PAGEWISE_EDITS: fs.existsSync(editsFile) ? editsFile : '', PAGEWISE_KIND: kind, PAGEWISE_PRODUCTION_URL: prodSite, PAGEWISE_PREV: fs.existsSync(prevFile) ? prevFile : '', ...(only ? { PAGEWISE_ONLY: [...only].join(',') } : {}) };
+const env = { ...process.env, PAGEWISE_EDITS: fs.existsSync(editsFile) ? editsFile : '', PAGEWISE_KIND: kind, PAGEWISE_PRODUCTION_URL: moved ? moved.to : prodSite, PAGEWISE_PREV: fs.existsSync(prevFile) ? prevFile : '', ...(only ? { PAGEWISE_ONLY: [...only].join(',') } : {}) };
 execFileSync(process.execPath, [path.join(here, 'scan.mjs'), repo, site, out], { stdio: 'inherit', env });
 execFileSync(process.execPath, [path.join(here, 'analyze.mjs'), repo, out], { stdio: 'inherit', env });
 
 const data = JSON.parse(fs.readFileSync(path.join(out, 'data.json'), 'utf8'));
+if (moved) data.moved = moved;
 const meta = { repository: process.env.GITHUB_REPOSITORY, sha: process.env.GITHUB_SHA, environment: process.env.PAGEWISE_ENVIRONMENT || null, site, partial: !!only, routes: only ? [...only] : null };
 fs.writeFileSync(path.join(out, 'meta.json'), JSON.stringify(meta, null, 1));
 const summary = `### Calque\n\n${data.stats.scanned} pages scanned on ${site}${only ? ` (incremental: ${[...only].join(', ')})` : ''}\n\n${data.issues.length} issues: ${Object.entries(data.issues.reduce((m, i) => ((m[i.kind] = (m[i.kind] || 0) + 1), m), {})).map(([k, v]) => `${v} ${k}`).join(' · ')}\n`;
@@ -263,7 +281,7 @@ async function saveDirect(data, meta, token) {
   try {
     const pages = Object.values(data.pages).map(({ issues, ...p }) => p);
     const issues = data.issues.map((i) => ({ ...i, fingerprint: fingerprint(i) }));
-    const report = { site: data.site, repo: data.repo, scannedAt: data.scannedAt, stats: data.stats, tree: data.tree, privateRoutes: data.privateRoutes, designSystem: data.designSystem, designRules: data.designRules || null, agentReadiness: data.agentReadiness || null, fonts: data.fonts, navCount: data.navCount };
+    const report = { site: data.site, repo: data.repo, scannedAt: data.scannedAt, stats: data.stats, tree: data.tree, privateRoutes: data.privateRoutes, designSystem: data.designSystem, designRules: data.designRules || null, agentReadiness: data.agentReadiness || null, fonts: data.fonts, navCount: data.navCount, moved: data.moved || null };
     await direct('ingest_scan', { p_token: token, p_meta: meta || {}, p_report: report, p_pages: pages, p_issues: issues, p_scanned: Object.keys(data.pages) });
     return true;
   } catch (e) { console.warn('Calque: direct save failed', String(e.message || e)); return false; }
