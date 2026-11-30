@@ -67,10 +67,33 @@ export function measureEdits(items) {
       if (p === 'display') { props[p] = !els.length || els.every((e) => !e.getClientRects().length || getComputedStyle(e).display === 'none' || getComputedStyle(e).visibility === 'hidden') ? 'done' : 'not'; continue; }
       // An element the edit adds: found by its tag and text, after the element it follows.
       if (p === 'insert' && c.to?.kind === 'described') continue; // described in words: nothing to measure
+      // Layout blocks: measured by their structure, since the agent writes the real content (titles, items) itself.
+      if (p === 'insert' && /^(grid|columns|list)$/.test(c.to?.kind || '')) {
+        const t = c.to || {}, anchor = q(t.afterSelector)[0] || (t.afterText ? q(t.afterTag || '*').find((e) => norm(e.textContent).includes(norm(t.afterText).slice(0, 40))) : null);
+        if (!anchor) { props[p] = 'not'; continue; }
+        const scope = t.where === 'inside' ? anchor : (anchor.closest('section, article, main') || anchor.parentElement?.parentElement || document.body);
+        const placed = (e) => t.where === 'inside' ? anchor.contains(e) && e !== anchor : t.where === 'before' ? !!(e.compareDocumentPosition(anchor) & Node.DOCUMENT_POSITION_FOLLOWING) : !!(anchor.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING) && !anchor.contains(e);
+        const vis = (e) => e.getClientRects().length > 0;
+        const all = [...(scope.parentElement || scope).querySelectorAll('*')].slice(0, 3000).filter((e) => vis(e) && placed(e));
+        const kids = (e) => [...e.children].filter(vis);
+        let best = 0; // 0 nothing, 1 partly, 2 done
+        for (const e of all) {
+          const k = kids(e);
+          if (t.kind === 'list') { if (/^(UL|OL)$/.test(e.tagName)) best = Math.max(best, k.length >= (t.count || 3) ? 2 : 1); continue; }
+          if (k.length < 2) continue;
+          const tops = k.map((x) => Math.round(x.getBoundingClientRect().top)), sameRow = tops.filter((v) => Math.abs(v - tops[0]) < 4).length;
+          if (t.kind === 'columns') { if (k.length === 2 && sameRow === 2 && k.some((x) => x.querySelector('img, picture, svg, video') || /^(IMG|PICTURE|SVG|VIDEO)$/.test(x.tagName)) && k.some((x) => x.querySelector('h1, h2, h3, h4'))) best = 2; else if (k.length === 2 && sameRow === 2) best = Math.max(best, 1); continue; }
+          const cards = k.filter((x) => x.querySelector('h2, h3, h4, h5, strong'));
+          if (cards.length >= (t.count || 3) && sameRow >= Math.min(t.cols || 3, cards.length)) best = 2; else if (cards.length >= 2 && sameRow >= 2) best = Math.max(best, 1);
+        }
+        props[p] = best === 2 ? 'done' : best ? 'partial' : 'not';
+        continue;
+      }
       if (p === 'insert') {
         const t = c.to || {}, anchor = q(t.afterSelector)[0] || (t.afterText ? q(t.afterTag || '*').find((e) => norm(e.textContent).includes(norm(t.afterText).slice(0, 40))) : null);
         const want = t.kind === 'image' ? [...document.images] : q(it.tag).filter((e) => norm(e.textContent).includes(norm(t.text).slice(0, 40)));
-        props[p] = !want.length ? 'not' : anchor && want.some((e) => anchor.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING && (t.kind !== 'image' || anchor.parentElement?.contains(e))) ? 'done' : t.kind === 'image' ? 'not' : 'partial';
+        const at = (e) => t.where === 'inside' ? anchor.contains(e) : t.where === 'before' ? !!(e.compareDocumentPosition(anchor) & Node.DOCUMENT_POSITION_FOLLOWING) : !!(anchor.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING);
+        props[p] = !want.length ? 'not' : anchor && want.some((e) => at(e) && (t.kind !== 'image' || (t.where === 'inside' ? anchor : anchor.parentElement)?.contains(e))) ? 'done' : t.kind === 'image' ? 'not' : 'partial';
         continue;
       }
       if (!els.length) { props[p] = 'not'; continue; }

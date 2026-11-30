@@ -1,0 +1,65 @@
+// Source index: where each visible text and each class list of the site lives in its code, read from the repository
+// the scan runs on (no build plugin, any framework). The viewer looks an element up by its text, else its classes, so
+// a visual edit tells the agent the file and the line: "app/page.tsx:42". Text that comes from data (a CMS, an API) is
+// not in the code and has no entry; text kept in a data file (content.ts, a .md post) points there.
+import fs from 'node:fs';
+import path from 'node:path';
+
+const EXT = /\.(tsx|jsx|ts|js|mjs|astro|svelte|vue|html|md|mdx)$/;
+const SKIP_DIR = new Set(['node_modules', '.next', 'dist', 'build', 'out', '.svelte-kit', '.nuxt', '.output', '.astro', '.vercel', 'coverage', '.git', '.turbo', 'public', 'test', 'tests', '__tests__', 'e2e', 'scripts']);
+const MAX_FILES = 4000, MAX_BYTES = 400_000, MAX_TEXTS = 6000, MAX_CLASSES = 3000;
+
+// The same normalisation runs in the viewer (normText / normCls): keep them in step.
+export const normText = (s) => String(s || '').replace(/&nbsp;| /g, ' ').replace(/&amp;/g, '&').replace(/&apos;|&#39;|’/g, "'").replace(/&quot;|[“”]/g, '"').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 120);
+export const normCls = (s) => [...new Set(String(s || '').split(/\s+/).filter((c) => c && !/[${}]/.test(c)))].sort().join(' ').slice(0, 200);
+
+function* files(dir, root, n = { c: 0 }) {
+  let list = []; try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const d of list) {
+    if (n.c >= MAX_FILES) return;
+    if (d.name.startsWith('.') && d.name !== '.') continue;
+    const p = path.join(dir, d.name);
+    if (d.isDirectory()) { if (!SKIP_DIR.has(d.name)) yield* files(p, root, n); }
+    else if (EXT.test(d.name) && !/\.(test|spec|d)\.[a-z]+$/.test(d.name)) { n.c++; yield path.relative(root, p); }
+  }
+}
+
+// Text a person would read: at least two words or 12 characters, not code, a path, a URL or a class list.
+const looksLikeText = (t) => {
+  if (t.length < 3 || t.length > 400) return false;
+  if (/^(https?:|\/|\.\/|@|#[0-9a-f]{3,8}$)/i.test(t) || /[{};=<>]|=>|\(\)/.test(t)) return false;
+  if (!/[a-zà-ÿ]/i.test(t)) return false;
+  const words = t.split(' ');
+  if (words.length < 2 && t.length < 12) return false;
+  if (words.length > 1 && words.every((w) => /^[a-z0-9:_\-\[\]\/.%!]+$/.test(w) && /[-:]/.test(w))) return false; // a utility class list
+  return true;
+};
+
+export function buildSourceIndex(repo, root = '') {
+  const base = path.join(repo, root || '.');
+  const texts = new Map(), classes = new Map();
+  const add = (m, k, loc, cap) => { if (!k) return; const v = m.get(k); if (v) { if (v.length < 3 && !v.includes(loc)) v.push(loc); v.n = (v.n || 1) + 1; } else if (m.size < cap) m.set(k, [loc]); };
+  for (const rel of files(base, repo)) {
+    let src = ''; try { const st = fs.statSync(path.join(repo, rel)); if (st.size > MAX_BYTES) continue; src = fs.readFileSync(path.join(repo, rel), 'utf8'); } catch { continue; }
+    const lines = src.split('\n'); const md = /\.mdx?$/.test(rel);
+    lines.forEach((line, i) => {
+      const loc = `${rel}:${i + 1}`;
+      // class lists: class="…", className="…", class:list, cn("…"), clsx("…"), tw`…`
+      for (const m of line.matchAll(/\b(?:class|className)\s*=\s*\{?\s*["'`]([^"'`]{2,300})["'`]/g)) add(classes, normCls(m[1]), loc, MAX_CLASSES);
+      for (const m of line.matchAll(/\b(?:cn|clsx|classNames|cva|twMerge)\(\s*["'`]([^"'`]{2,300})["'`]/g)) add(classes, normCls(m[1]), loc, MAX_CLASSES);
+      if (md) { const t = line.replace(/^\s*(#{1,6}|[-*+]|\d+\.)\s+/, '').replace(/[*_`]/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').trim(); if (looksLikeText(t)) add(texts, normText(t), loc, MAX_TEXTS); return; }
+      // JSX / template text between tags, and lines of text inside an element
+      for (const m of line.matchAll(/>([^<>{}]{3,400})</g)) { const t = m[1].trim(); if (looksLikeText(t)) add(texts, normText(t), loc, MAX_TEXTS); }
+      const bare = line.trim();
+      if (bare && !/[<>{}();=]/.test(bare) && !/^(import|export|const|let|var|return|\/\/|\*|\/\*)/.test(bare) && looksLikeText(bare)) add(texts, normText(bare), loc, MAX_TEXTS);
+      // string literals (content arrays, props such as title="…", data files)
+      for (const m of line.matchAll(/(["'`])((?:(?!\1)[^\\\n]|\\.){3,400})\1/g)) {
+        const before = line.slice(0, m.index);
+        if (/\b(import|from|require)\s*\(?\s*$/.test(before) || /\b(class|className|href|src|id|key|type|rel|name|role|variant|size)\s*[=:]\s*\{?\s*$/.test(before)) continue;
+        const t = m[2].replace(/\\(.)/g, '$1').trim(); if (looksLikeText(t)) add(texts, normText(t), loc, MAX_TEXTS);
+      }
+    });
+  }
+  const out = (m) => Object.fromEntries([...m].map(([k, v]) => [k, v.n > 1 ? [...v, v.n] : [...v]]));
+  return { v: 1, root: root || '', texts: out(texts), classes: out(classes) };
+}
