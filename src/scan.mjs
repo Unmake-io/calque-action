@@ -474,13 +474,25 @@ async function worker(list = queue, ctx = browser, cookies = null) {
       if (editsHere.length) {
         const acc = new Map(editsHere.map((e) => [e.id, e.items.map(() => null)]));
         const widths = [...new Set(editsHere.flatMap((e) => e.items.map((i) => i.width || 1280)))].sort((a, b) => b - a);
+        // Edits made with the site in its dark theme (Chrome extension, 1 Dec 2026) are measured in it: the system
+        // setting emulated, plus the class or attribute most sites switch (`.dark`, data-theme / data-mode), put back after.
+        const darkOn = async (on) => {
+          await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: on ? 'dark' : 'light' }]).catch(() => {});
+          await page.evaluate((on) => { const h = document.documentElement; if (on) { h.dataset.cqDark = h.className; h.classList.add('dark'); for (const a of ['data-theme', 'data-mode', 'data-color-mode']) if (h.hasAttribute(a)) { h.setAttribute('data-cq-' + a, h.getAttribute(a)); h.setAttribute(a, 'dark'); } } else if (h.dataset.cqDark != null) { h.className = h.dataset.cqDark; delete h.dataset.cqDark; for (const a of ['data-theme', 'data-mode', 'data-color-mode']) if (h.hasAttribute('data-cq-' + a)) { h.setAttribute(a, h.getAttribute('data-cq-' + a)); h.removeAttribute('data-cq-' + a); } } }, on).catch(() => {});
+          await new Promise((r) => setTimeout(r, 250));
+        };
         for (const w of widths) {
           if (w !== 1280) { await page.setViewport({ width: w, height: 800, deviceScaleFactor: 1 }); await new Promise((r) => setTimeout(r, 300)); }
-          for (const e of editsHere) {
-            const at = e.items.map((it, k) => [it, k]).filter(([it]) => (it.width || 1280) === w);
-            if (!at.length) continue;
-            const res = await page.evaluate(measureEdits, at.map(([it]) => it)).catch(() => null);
-            if (res) at.forEach(([, k], j) => { acc.get(e.id)[k] = res[j]; });
+          for (const dark of [false, true]) {
+            let switched = false;
+            for (const e of editsHere) {
+              const at = e.items.map((it, k) => [it, k]).filter(([it]) => (it.width || 1280) === w && (it.theme === 'dark') === dark);
+              if (!at.length) continue;
+              if (dark && !switched) { await darkOn(true); switched = true; }
+              const res = await page.evaluate(measureEdits, at.map(([it]) => it)).catch(() => null);
+              if (res) at.forEach(([, k], j) => { acc.get(e.id)[k] = res[j]; });
+            }
+            if (switched) await darkOn(false);
           }
         }
         if (widths.some((w) => w !== 1280)) { await page.setViewport({ width: 1280, height: 800, deviceScaleFactor: 1 }); await new Promise((r) => setTimeout(r, 300)); }

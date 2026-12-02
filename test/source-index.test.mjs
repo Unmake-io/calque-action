@@ -18,3 +18,13 @@ test('texts the site shows are kept before the others when the repository has mo
   assert.equal(buildSourceIndex(dir).texts[shown], undefined);
   assert.deepEqual(buildSourceIndex(dir, '', new Set([shown])).texts[shown], ['lib/data.ts:7001']);
 });
+
+test('ids are indexed, never from a folder of sketches', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'si-')); fs.mkdirSync(path.join(dir, 'app')); fs.mkdirSync(path.join(dir, 'prototype'));
+  fs.writeFileSync(path.join(dir, 'app/page.tsx'), `export default function Page() {\n  return (\n    <section id="pricing" className="pad">\n      <h2 id={'plans-h'}>Plans</h2>\n    </section>\n  );\n}\n`);
+  fs.writeFileSync(path.join(dir, 'prototype/index.html'), `<span id="scanned">Scanned</span>\n`);
+  const ix = buildSourceIndex(dir);
+  assert.deepEqual(ix.ids.pricing, ['app/page.tsx:3']);
+  assert.deepEqual(ix.ids['plans-h'], ['app/page.tsx:4']);
+  assert.equal(ix.ids.scanned, undefined);
+});

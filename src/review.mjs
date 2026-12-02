@@ -166,6 +166,6 @@ async function uploadReview(impacted, { data, site, out, event, base, summary })
       x.after = JSON.stringify({ html: (await put(u.pathname, html, { access: 'public', token: u.clientToken, contentType: 'text/html', addRandomSuffix: true })).url });
     } catch {} } }));
     await fetch(api + '/api/reviews/' + reviewId + '/pages', { method: 'POST', headers: { 'content-type': 'application/json', ...auth }, body: JSON.stringify({ pages: impacted }) });
-    return `${api}/viewer.html?p=${projectId}&review=${reviewId}`;
+    return `${api}/p/${projectId}?review=${reviewId}`;
   } catch (e) { console.warn('Calque: could not upload the review snapshots', String(e.message || e)); return null; }
 }

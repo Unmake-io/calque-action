@@ -40,16 +40,17 @@ export function measureEdits(items) {
     return () => { for (const [e, c] of marked) e.classList.remove(c); };
   };
   const out = items.map((it) => {
-    let els = q(it.scope === 'all' && it.group ? it.group : it.selector);
+    const many = (it.scope === 'all' || it.scope === 'page') && it.group;
+    let els = q(many ? it.group : it.selector);
     // The agent's change may move the element (a wrapper added, siblings reordered): find it again by tag and text.
     // A selector with :nth-child can point at a sibling once the order changed: in that case too, trust the text.
     const want = [norm(it.changes?.text?.to), norm(it.changes?.text?.from), norm(it.text)].filter(Boolean).map((t) => t.slice(0, 40));
-    if (els.length && it.scope !== 'all' && want.length && !String(it.selector || '').startsWith('(new') && !want.some((t) => sq(els[0].textContent).includes(sq(t)))) {
+    if (els.length && !many && want.length && !String(it.selector || '').startsWith('(new') && !want.some((t) => sq(els[0].textContent).includes(sq(t)))) {
       const hit = near(els[0].parentElement, it.tag, (e) => want.some((t) => sq(e.textContent).includes(sq(t))));
       els = hit ? [hit] : [];
     }
     if (!els.length && it.text) {
-      els = q(it.tag).filter((e) => want.some((t) => norm(e.textContent).includes(t))).slice(0, it.scope === 'all' ? 999 : 1);
+      els = q(it.tag).filter((e) => want.some((t) => norm(e.textContent).includes(t))).slice(0, many ? 999 : 1);
     }
     const props = {};
     // An edit made on a state (hover, focus): the page's own state rules switched on as classes while it is measured.
