@@ -41,7 +41,7 @@ const looksLikeText = (t) => {
 // kept before the others, so the cap never drops a text a visitor sees for one that only lives in a data file.
 export function buildSourceIndex(repo, root = '', seen = new Set()) {
   const base = path.join(repo, root || '.');
-  const texts = new Map(), classes = new Map(), ids = new Map(), comps = {};
+  const texts = new Map(), classes = new Map(), ids = new Map(), tr = new Map(), comps = {};
   const add = (m, k, loc, cap) => { if (!k) return; const v = m.get(k); if (v) { if (v.length < 3 && !v.includes(loc)) v.push(loc); v.n = (v.n || 1) + 1; } else if (m.size < (m === texts ? cap * 8 : cap)) m.set(k, [loc]); };
   // what a visitor reads first: pages, components and content, then the rest; API routes and the docs at the root
   // (README, CLAUDE.md…) are not shown on the site. On a big repository the caps used to fill up with whatever came
@@ -68,6 +68,11 @@ export function buildSourceIndex(repo, root = '', seen = new Set()) {
       // class lists: class="…", className="…", class:list, cn("…"), clsx("…"), tw`…`
       for (const m of line.matchAll(/\b(?:class|className)\s*=\s*\{?\s*["'`]([^"'`]{2,300})["'`]/g)) add(classes, normCls(m[1]), loc, MAX_CLASSES);
       for (const m of line.matchAll(/\b(?:cn|clsx|classNames|cva|twMerge)\(\s*["'`]([^"'`]{2,300})["'`]/g)) add(classes, normCls(m[1]), loc, MAX_CLASSES);
+      // translation pairs (2 Dec 2026): L('Start free', 'Commencer gratuitement'), t('…', '…'), { en: '…', fr: '…' } on one
+      // line: each text points to the other, so the editor can offer the other language and Calque change both
+      const pair = (a, b) => { const x = a.replace(/\\(.)/g, '$1').trim(), y = b.replace(/\\(.)/g, '$1').trim(); if (x !== y && looksLikeText(x) && looksLikeText(y) && tr.size < MAX_CLASSES) { if (!tr.has(normText(x))) tr.set(normText(x), y.slice(0, 400)); if (!tr.has(normText(y))) tr.set(normText(y), x.slice(0, 400)); } };
+      for (const m of line.matchAll(/(?<![\w.$])(?:L|t|T|tr|_|__|translate|i18n|lang|loc|localize)\(\s*(["'`])((?:(?!\1)[^\\\n]|\\.){2,400})\1\s*,\s*(["'`])((?:(?!\3)[^\\\n]|\\.){2,400})\3\s*\)/g)) pair(m[2], m[4]);
+      for (const m of line.matchAll(/\b[a-z]{2}\s*:\s*(["'`])((?:(?!\1)[^\\\n]|\\.){2,400})\1\s*,\s*[a-z]{2}\s*:\s*(["'`])((?:(?!\3)[^\\\n]|\\.){2,400})\3/g)) pair(m[2], m[4]);
       // ids (2 Dec 2026): a section or a panel with no text of its own is still found by its id, on it or around it
       if (!SCRATCH.test(rel)) for (const m of line.matchAll(/(?<![\w-])id\s*=\s*\{?\s*["']([A-Za-z][\w:.-]{1,80})["']/g)) add(ids, m[1], loc, MAX_CLASSES);
       if (md) { const t = line.replace(/^\s*(#{1,6}|[-*+]|\d+\.)\s+/, '').replace(/[*_`]/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').trim(); if (looksLikeText(t)) add(texts, normText(t), loc, MAX_TEXTS); return; }
@@ -86,5 +91,5 @@ export function buildSourceIndex(repo, root = '', seen = new Set()) {
   const out = (m) => Object.fromEntries([...m].map(([k, v]) => [k, v.n > 1 ? [...v, v.n] : [...v]]));
   // the texts the site shows first, then the rest, up to the cap
   const keep = new Map([...texts].filter(([k]) => seen.has(k)).concat([...texts].filter(([k]) => !seen.has(k))).slice(0, MAX_TEXTS));
-  return { v: 1, root: root || '', texts: out(keep), classes: out(classes), ids: out(ids), comps };
+  return { v: 1, root: root || '', texts: out(keep), classes: out(classes), ids: out(ids), tr: Object.fromEntries(tr), comps };
 }

@@ -526,7 +526,12 @@ const deps = (() => { const n = {}; for (const d of [repo, ROOT ? path.join(repo
 const twVer = deps.tailwindcss || deps['@tailwindcss/postcss'] || deps['@tailwindcss/vite'] || null;
 // the dependency alone is not enough: create-next-app adds it to sites written with plain CSS (Framer migration test,
 // 30 Nov 2026), so the pages must use utility classes too (40 at least, counted by the scanner)
-const twUsed = pages.reduce((n, p) => n + (p.design?.twN || 0), 0) >= 40;
+// and most of the class names must be utilities (2 Dec 2026): sites written in plain CSS with a few utilities here and
+// there (Privacyboard, 16% of its class names, Calque's site 10%) were taken for Tailwind sites; tailwindcss.com is at
+// 65%, shadcn's site 74%. Results saved before the total was counted keep the old rule.
+const twN = pages.reduce((n, p) => n + (p.design?.twN || 0), 0), twAll = pages.reduce((n, p) => n + (p.design?.twAll || 0), 0);
+const twNew = pages.filter((p) => p.design?.twAll).reduce((n, p) => n + (p.design.twN || 0), 0);
+const twUsed = twN >= 40 && (!twAll || twNew / twAll >= 0.3);
 const tailwind = twVer && twUsed ? { version: /^[\^~]?4|^4|@4|next/.test(String(twVer)) || deps['@tailwindcss/postcss'] || deps['@tailwindcss/vite'] ? 4 : 3 } : null;
 if (tailwind) {
   const arb = new Map(), conf = new Map();

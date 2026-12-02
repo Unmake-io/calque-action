@@ -28,3 +28,13 @@ test('ids are indexed, never from a folder of sketches', () => {
   assert.deepEqual(ix.ids['plans-h'], ['app/page.tsx:4']);
   assert.equal(ix.ids.scanned, undefined);
 });
+
+test('translation pairs point to each other, method calls do not', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'si-')); fs.mkdirSync(path.join(dir, 'app'));
+  fs.writeFileSync(path.join(dir, 'app/page.tsx'), `export default function Page() {\n  const s = name.replace('Send now please', 'Sent just now');\n  return <p>{L('Start for free today', 'Commencer gratuitement')}</p>;\n}\nconst lead = { en: 'Privacy on autopilot', fr: 'La conformité en pilote automatique' };\n`);
+  const ix = buildSourceIndex(dir);
+  assert.equal(ix.tr[normText('Start for free today')], 'Commencer gratuitement');
+  assert.equal(ix.tr[normText('Commencer gratuitement')], 'Start for free today');
+  assert.equal(ix.tr[normText('Privacy on autopilot')], 'La conformité en pilote automatique');
+  assert.equal(ix.tr[normText('Send now please')], undefined);
+});
