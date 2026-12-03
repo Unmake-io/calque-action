@@ -203,8 +203,9 @@ async function worker(list = queue, ctx = browser, cookies = null) {
       const prev = PREV[q.path];
       if (REUSE && fp && prev?.fp === fp && prev.blocks && prev.at && Date.now() - Date.parse(prev.at) < REUSE_MAX_AGE) {
         const file = await fetch(prev.blocks, { signal: AbortSignal.timeout(15000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-        // a result saved before the mobile checks existed is rendered again once, so every page gets them
-        if (file && !Array.isArray(file) && file.result && ('mobile' in file.result || file.result.sameTemplate)) {
+        // a result saved before the mobile checks (or the forms list, 3 Dec 2026) existed is rendered again once, so
+        // every page gets them
+        if (file && !Array.isArray(file) && file.result && ('mobile' in file.result || file.result.sameTemplate) && 'forms' in file.result) {
           fs.mkdirSync(path.join(outDir, 'blocks'), { recursive: true }); fs.writeFileSync(path.join(outDir, 'blocks', id + '.json'), JSON.stringify(file));
           results.push({ ...file.result, ...q, id, fp, reused: prev, snapshot: false, image: false, rawHtml: servedHtml, editCheck: undefined });
           process.stdout.write('=');
