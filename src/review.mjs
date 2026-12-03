@@ -1,6 +1,7 @@
 // Pull request review: compares a preview deployment with the last production scan, then writes the result to the
 // job summary and, when the workflow allows it (pull-requests: write), to one comment on the pull request that it
 // keeps up to date. It never touches the code.
+import { siteScore } from './score.mjs';
 import './api-retry.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -94,7 +95,13 @@ export async function review({ data, site, prodSite, only, repo, out, event }) {
   // Production issues still present on this branch, with how many pages they reach here: lets an agent see a partial fix.
   const now = new Map(data.issues.map((i) => [i.fingerprint, i]));
   const still = (base?.issues || []).filter((i) => now.has(i.fingerprint)).slice(0, 200).map((i) => ({ fingerprint: i.fingerprint, prodPages: i.pages.length, previewPages: now.get(i.fingerprint).pages.length }));
-  const summary = { still, scanned: scanned.length, partial: !!only, prodScannedAt: base?.scannedAt || null, routesAdded: added, routesRemoved: removed, settingsChanged: rows.length, newCount: fresh.length, fixedCount: fixed.length, newIssues: fresh.slice(0, 60).map(slim), fixed: fixed.slice(0, 60).map(slim) };
+  // The site score (web/lib/score.ts, copied in score.mjs) on production and on this branch: production's open issues,
+  // minus the ones this branch clears, plus the ones it adds, on production's page count.
+  const total = Math.max(1, Object.keys(base?.pages || {}).length || scanned.length);
+  const goneFp = new Set(fixed.map((i) => i.fingerprint));
+  const before = base?.issues ? siteScore(base.issues, total).score : null;
+  const after = before == null ? null : siteScore([...base.issues.filter((i) => !goneFp.has(i.fingerprint)), ...fresh], total).score;
+  const summary = { still, scanned: scanned.length, partial: !!only, prodScannedAt: base?.scannedAt || null, routesAdded: added, routesRemoved: removed, settingsChanged: rows.length, newCount: fresh.length, fixedCount: fixed.length, newIssues: fresh.slice(0, 60).map(slim), fixed: fixed.slice(0, 60).map(slim), score: before == null ? null : { before, after } };
   const link = await uploadReview(impacted, { data, site, out, event, base, summary });
   if (impacted.length) {
     const lines = impacted.slice(0, 20).map((x) => {
@@ -116,12 +123,16 @@ export async function review({ data, site, prodSite, only, repo, out, event }) {
   }
   if (fixed.length) md += `<details><summary><b>${fixed.length} production issue(s) gone on this branch</b></summary>\n\n${fixed.slice(0, 25).map((i) => `- ${i.kind} · ${i.title}`).join('\n')}\n\n</details>\n\n`;
   md += `<sub>Read-only check by [Calque](https://github.com/Unmake-io/calque-action): it reads the code and the preview, never changes them. Full report: the run's \`calque-report\` artifact.</sub>\n`;
+  if (before != null) md = md.replace(/(### Calque review\n\n)/, `$1**Score: ${before} on production → ${after} on this branch${after === before ? ' (no change)' : ` (${after > before ? '+' : ''}${after - before})`}**\n\n`);
   // Pull request gate (set in Calque): new issues at the chosen severity fail the run, so the check turns red.
+  // 'score' (3 Dec 2026): the branch scores more than 2 points under production; the new issues are what lowers it.
   const gate = base?.project?.review_gate || 'off';
-  const blocking = gate === 'off' ? [] : fresh.filter((i) => gate === 'any' || i.severity === 'high');
-  if (blocking.length) md = md.replace(/(### Calque review\n\n)/, `$1> [!CAUTION]\n> **Calque check failed:** this branch adds ${blocking.length} ${gate === 'any' ? '' : 'high-severity '}issue${blocking.length > 1 ? 's' : ''} that production does not have. Fix ${blocking.length > 1 ? 'them' : 'it'} on the branch, or, if it is on purpose, keep it in Calque ("Keep as it is"), then run the check again.\n\n`);
+  const drop = gate === 'score' && before != null && after < before - 2;
+  const blocking = gate === 'off' ? [] : gate === 'score' ? (drop ? fresh : []) : fresh.filter((i) => gate === 'any' || i.severity === 'high');
+  if (gate === 'score') md = md.replace(/(### Calque review\n\n)/, drop ? `$1> [!CAUTION]\n> **Calque check failed:** this branch lowers the site score by ${before - after} points (${before} → ${after}), more than the 2 allowed. Fix the new issues below on the branch, or keep the ones that are on purpose in Calque, then run the check again.\n\n` : `$1Calque check passed: the score does not drop by more than 2 points.\n\n`);
+  else if (blocking.length) md = md.replace(/(### Calque review\n\n)/, `$1> [!CAUTION]\n> **Calque check failed:** this branch adds ${blocking.length} ${gate === 'any' ? '' : 'high-severity '}issue${blocking.length > 1 ? 's' : ''} that production does not have. Fix ${blocking.length > 1 ? 'them' : 'it'} on the branch, or, if it is on purpose, keep it in Calque ("Keep as it is"), then run the check again.\n\n`);
   else if (gate !== 'off') md = md.replace(/(### Calque review\n\n)/, `$1Calque check passed: no new ${gate === 'any' ? '' : 'high-severity '}issue.\n\n`);
-  fs.writeFileSync(path.join(out, 'review.json'), JSON.stringify({ site, prodSite, fresh, fixed: fixed.map((i) => i.fingerprint), gate, blocking: blocking.map((i) => i.fingerprint) }, null, 1));
+  fs.writeFileSync(path.join(out, 'review.json'), JSON.stringify({ site, prodSite, fresh, fixed: fixed.map((i) => i.fingerprint), score: { before, after }, gate, blocking: blocking.map((i) => i.fingerprint) }, null, 1));
   await publish(md, event, out);
   return { gate, fail: blocking.length > 0, blocking };
 }
