@@ -385,6 +385,16 @@ for (const g of [...axeGroups.values()].filter((g) => g.v.id !== 'color-contrast
   add({ kind: 'Accessibility', severity: sevOf(g.v.impact), title: AXE_FR[g.v.id] || g.v.help, detail: ratio ? `${ratio[1]}:1 (${ratio[2]} on ${ratio[3]}), expected ${ratio[4]}` : g.v.help, pages: [...g.pages], selector: g.selector, hints: hintsFor(g.selector, g.summary), expected: ratio ? `Contrast ≥ ${ratio[4]}` : `axe rule "${g.v.id}" passes`, rule: g.v.id });
 }
 
+// Forms that send nowhere (3 Dec 2026): no action and, on a React page, no submit handler. The visitor types a message
+// and it is lost. One issue per form, however many pages carry it (a footer form is on every page).
+{
+  const lost = new Map();
+  for (const p of pages) if (!p.redirected) for (const f of p.forms || []) if (f.to === 'none') {
+    const k = (f.name || '') + '|' + f.fields.join(','); if (!lost.has(k)) lost.set(k, { f, pages: [] }); lost.get(k).pages.push(p.path);
+  }
+  for (const { f, pages: ps } of lost.values()) add({ kind: 'Structure', severity: 'high', title: `${f.name ? `Form "${f.name}"` : 'A form'} sends nowhere`, detail: `Fields ${f.fields.join(', ')}${ps.length > 1 ? `, on ${ps.length} pages` : ''}: the form has no action and no submit handler, so what a visitor types is lost. Point it at Calque Forms (the site's Forms page gives the address) or at your own endpoint.`, pages: ps, selector: 'form', hints: grep('<form').slice(0, 2), expected: 'The form posts somewhere: an action, or a handler that sends it', rule: 'form-nowhere' });
+}
+
 // UI consistency: primary buttons (most common filled, non-white colour), header variants
 const sigs = new Map();
 for (const p of pages) if (!p.redirected) for (const b of p.buttons || []) {
@@ -793,7 +803,7 @@ const out = {
     snapshot: !!p.snapshot, image: !!p.image, css: p.css || [], timing: p.timing,
     perf: p.perf ? { ttfb: p.perf.ttfb, lcp: p.perf.lcp, cls: p.perf.cls, requests: p.perf.requests, bytes: p.perf.bytes, thirdParty: (p.perf.thirdParty || []).length } : null,
     agents: p.agents ? { rawText: p.agents.rawText, renderedText: p.agents.renderedText, jsonld: (p.agents.jsonld || []).flatMap((x) => x.types) } : null,
-    qa: p.qa || null, outHosts: p.outHosts || [],
+    qa: p.qa || null, outHosts: p.outHosts || [], forms: p.forms || [],
     issues: pageIssues(p.path).map((i) => i.id),
   }])),
   // the site's dependencies (names only), so Opportunities can tell which tools it works with

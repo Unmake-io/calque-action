@@ -241,7 +241,41 @@ async function worker(list = queue, ctx = browser, cookies = null) {
         const qs = [...document.querySelectorAll('h2,h3,h4,summary,dt,button[aria-expanded]')].map((e) => (e.innerText || '').trim().replace(/\s+/g, ' ')).filter((t) => t.endsWith('?') && t.length < 200);
         const self = new URL(orig).hostname.replace(/^www\./, '');
         const outHosts = [...new Set([...document.querySelectorAll('a[href^="http"]')].map((a) => { try { return new URL(a.href).hostname.replace(/^www\./, ''); } catch { return ''; } }).filter((h) => h && h !== self && !h.endsWith('.' + self)))].slice(0, 40);
+        // Forms (3 Dec 2026): where each form sends, for Calque Forms. Sign-in and search forms are not site forms.
+        // `to`: calque (posts to Calque Forms), service (another host: Formspree, the old builder…), site (one of the
+        // site's own routes), script (no action, a handler the page attached), none (no action and, on a React page,
+        // no handler: the visitor's message goes nowhere), unknown (no action, a framework we cannot read).
+        const forms = [];
+        for (const f of document.querySelectorAll('form')) {
+          if (forms.length >= 8) break;
+          if (f.querySelector('input[type=password]') || f.getAttribute('role') === 'search' || f.querySelector('input[type=search]')) continue;
+          const named = [...f.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=button]), textarea, select')].filter((x) => { const r = x.getBoundingClientRect(); return r.width > 4 && r.height > 4; });
+          if (!named.length) continue;
+          const fields = [...new Set(named.map((x) => x.name || x.id || x.type).filter(Boolean))].slice(0, 12);
+          if (fields.length === 1 && /^(q|s|search|query)$/i.test(fields[0])) continue;
+          const raw = (f.getAttribute('action') || '').trim();
+          let to = 'unknown', host = null;
+          if (raw && !/^(#|javascript:)/i.test(raw)) {
+            try {
+              const u = new URL(raw, location.href); host = u.hostname.replace(/^www\./, '');
+              to = /(^|\.)getcalque\.com$/.test(u.hostname) && u.pathname.startsWith('/f/') ? 'calque' : u.origin === location.origin ? 'site' : 'service';
+            } catch {}
+          } else {
+            const rk = Object.keys(f).find((k) => k.startsWith('__reactProps$'));
+            const btn = f.querySelector('button:not([type=button]), input[type=submit]');
+            const bk = btn && Object.keys(btn).find((k) => k.startsWith('__reactProps$'));
+            if (f.onsubmit || (rk && f[rk]?.onSubmit) || (bk && btn[bk]?.onClick) || f.hasAttribute('x-on:submit') || f.hasAttribute('@submit') || f.hasAttribute('v-on:submit')) to = 'script';
+            else if (rk) to = 'none';
+          }
+          const hidden = f.querySelector('input[type=hidden][name=_form]')?.value;
+          let head = null;
+          for (let el = f; el && !head && el !== document.body; el = el.parentElement) { const h = el.querySelector('h1,h2,h3,h4,legend'); if (h && !f.contains(h) || h?.tagName === 'LEGEND') head = (h.innerText || '').trim().replace(/\s+/g, ' '); }
+          const name = (hidden || f.getAttribute('aria-label') || f.getAttribute('name') || head || f.id || '').slice(0, 60) || null;
+          const r = f.getBoundingClientRect();
+          forms.push({ name, to, host, fields, inFooter: !!f.closest('footer'), visible: r.width > 0 && r.height > 0 });
+        }
         return {
+          forms,
           qa: { questions: qs.length, details: document.querySelectorAll('details').length, sample: qs.slice(0, 30) },
           outHosts,
           title: document.title || null,
