@@ -39,7 +39,20 @@ export function measureEdits(items) {
     }
     return () => { for (const [e, c] of marked) e.classList.remove(c); };
   };
+  // Page settings (3 Dec 2026, `scope: 'meta'`): what the page's head says, not an element. The address (`path`) and
+  // redirects are checked over HTTP after the scan (`checkRedirects`), not here.
+  const metaOf = (sel) => document.querySelector(sel)?.getAttribute('content') || '';
   const out = items.map((it) => {
+    if (it.scope === 'meta' || it.scope === 'redirect') {
+      const props = {};
+      for (const [p, c] of Object.entries(it.changes || {})) {
+        if (p === 'title') props[p] = norm(document.title) === norm(c.to) ? 'done' : 'not';
+        else if (p === 'description') props[p] = norm(metaOf('meta[name="description"]')) === norm(c.to) ? 'done' : 'not';
+        else if (p === 'image') { const now = metaOf('meta[property="og:image"]'); const file = (u) => String(u || '').split('?')[0].split('/').pop(); props[p] = now && (now === c.to || file(now) === file(c.to) || (c.from && file(now) !== file(c.from))) ? 'done' : 'not'; }
+        else if (p === 'noindex') props[p] = /noindex/i.test(metaOf('meta[name="robots"]') + ' ' + metaOf('meta[name="googlebot"]')) === !!c.to ? 'done' : 'not';
+      }
+      return { found: 1, props };
+    }
     const many = (it.scope === 'all' || it.scope === 'page') && it.group;
     let els = q(many ? it.group : it.selector);
     // The agent's change may move the element (a wrapper added, siblings reordered): find it again by tag and text.
@@ -161,4 +174,28 @@ export function verdictOf(items) {
   if (!all.length) return 'none'; // only comments: nothing to measure
   const done = all.filter((v) => v === 'done').length;
   return done === all.length ? 'done' : done || all.includes('partial') ? 'partial' : 'not';
+}
+
+// Page addresses and redirects (3 Dec 2026), checked over HTTP from the runner after the scan: a redirect is done when
+// its old address answers 301 or 308 straight to the new one; a page's new address when the old one redirects there
+// and the new one answers 200. Runs in Node, not in the page.
+// edits: [{ id, items }]; returns [{ id, items: [{ found, props }] }] for the edits that have any of them.
+export async function checkRedirects(site, edits, headers = {}) {
+  const base = String(site || '').replace(/\/$/, '');
+  const go = async (path) => { try { return await fetch(base + path, { redirect: 'manual', headers: { 'user-agent': 'CalqueBot', ...headers } }); } catch { return null; } };
+  const lands = (r, to) => { if (!r || ![301, 308].includes(r.status)) return false; try { return new URL(r.headers.get('location') || '', base + '/').pathname.replace(/\/$/, '') === String(to).replace(/\/$/, ''); } catch { return false; } };
+  const out = [];
+  for (const e of edits) {
+    let any = false;
+    const items = [];
+    for (const it of e.items || []) {
+      const props = {};
+      const r = it.changes?.redirect, p = it.changes?.path;
+      if (r?.from && r?.to) { any = true; props.redirect = r.remove ? ((await go(r.from))?.status === 404 || !lands(await go(r.from), r.to) ? 'done' : 'not') : lands(await go(r.from), r.to) ? 'done' : 'not'; }
+      if (p?.from && p?.to) { any = true; const old = await go(p.from), now = await go(p.to); props.path = lands(old, p.to) && now?.status === 200 ? 'done' : now?.status === 200 ? 'partial' : 'not'; }
+      items.push({ found: Object.keys(props).length ? 1 : 0, props });
+    }
+    if (any) out.push({ id: e.id, items });
+  }
+  return out;
 }

@@ -239,7 +239,17 @@ async function reportEdits() {
   const pages = (() => { try { return JSON.parse(fs.readFileSync(path.join(out, 'raw.json'), 'utf8')).pages || []; } catch { return []; } })();
   const branch = process.env.CALQUE_BRANCH || process.env.GITHUB_HEAD_REF || null;
   const envOf = new Map((() => { try { return JSON.parse(fs.readFileSync(editsFile, 'utf8')); } catch { return []; } })().map((e) => [e.id, e.env]));
-  const checks = pages.flatMap((p) => p.editCheck || []).map((c) => ({ id: c.id, items: c.items, verdict: verdictOf(c.items), branch, sha: process.env.GITHUB_SHA || null, site, environment: process.env.PAGEWISE_ENVIRONMENT || null, env: envOf.get(c.id) })).filter((c) => c.verdict !== 'none');
+  // page addresses and redirects (3 Dec 2026): checked over HTTP, merged into the page's own check of the same request
+  const { checkRedirects } = await import('./edit-check.mjs');
+  const allEdits = (() => { try { return JSON.parse(fs.readFileSync(editsFile, 'utf8')); } catch { return []; } })();
+  const http = await checkRedirects(site, allEdits.filter((e) => (e.items || []).some((i) => i.changes?.redirect || i.changes?.path)), process.env.VERCEL_BYPASS_SECRET ? { 'x-vercel-protection-bypass': process.env.VERCEL_BYPASS_SECRET } : {}).catch(() => []);
+  const byId = new Map(pages.flatMap((p) => p.editCheck || []).map((c) => [c.id, c]));
+  for (const h of http) {
+    const c = byId.get(h.id);
+    if (!c) { byId.set(h.id, h); continue; }
+    c.items = c.items.map((x, k) => ({ ...x, found: Math.max(x.found || 0, h.items[k]?.found || 0), props: { ...x.props, ...(h.items[k]?.props || {}) } }));
+  }
+  const checks = [...byId.values()].map((c) => ({ id: c.id, items: c.items, verdict: verdictOf(c.items), branch, sha: process.env.GITHUB_SHA || null, site, environment: process.env.PAGEWISE_ENVIRONMENT || null, env: envOf.get(c.id) })).filter((c) => c.verdict !== 'none');
   if (!checks.length) return;
   const line = checks.map((c) => `${c.verdict === 'done' ? 'done' : c.verdict === 'partial' ? 'partly done' : 'not done yet'}`).join(', ');
   console.log(`Calque: visual edits: ${line}`);
