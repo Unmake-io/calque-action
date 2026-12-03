@@ -1,5 +1,6 @@
 // Turns raw scan output into Calque data: page tree, page settings, issues (deterministic rules only).
 // usage: node analyze.mjs <repoDir> <outDir>
+import { codeRedirects } from './site-settings.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -811,7 +812,10 @@ const out = {
   stack: (() => { const names = new Set(); for (const d of [repo, ROOT ? path.join(repo, ROOT) : null].filter(Boolean)) { try { const pj = JSON.parse(fs.readFileSync(path.join(d, 'package.json'), 'utf8')); Object.keys({ ...pj.dependencies, ...pj.devDependencies }).forEach((n) => names.add(n)); } catch {} } return [...names].slice(0, 400); })(),
   // where each visible text and class list lives in the code, for visual edits (not for sites scanned from an address)
   srcIndex: process.env.PAGEWISE_PUBLIC === '1' ? null : (() => { try { return buildSourceIndex(repo, ROOT, new Set(raw.pages.flatMap((p) => p.seen || []))); } catch { return null; } })(),
-  issues, designSystem, designRules, fonts, navCount, agentReadiness: raw.site ? { llmsTxt: raw.site.llmsTxt, aiBlocked: raw.site.aiBlocked } : null,
+  // the media library (3 Dec 2026): each picture the pages show, by its original address (Next's optimizer unwrapped),
+  // with its alt texts and where it is shown
+  media: (() => { const m = new Map(); const origin = raw.origin; for (const p of live) for (const im of p.perf?.images || []) { let k = im.src; try { const u = new URL(im.src); const inner = u.pathname.startsWith('/_next/image') ? u.searchParams.get('url') : null; const v = inner ? new URL(inner, origin) : u; k = v.origin === new URL(origin).origin ? v.pathname : v.origin + v.pathname; } catch {} if (!m.has(k)) m.set(k, { src: k, url: im.src, alts: new Set(), noAlt: 0, uses: 0, pages: new Set(), natural: im.natural || 0, bytes: im.bytes || 0, sel: im.sel }); const e = m.get(k); e.uses++; e.pages.add(p.path); if (im.alt === null) e.noAlt++; else if (typeof im.alt === "string") e.alts.add(im.alt); else e.unknown = true; e.bytes = Math.max(e.bytes, im.bytes || 0); } return [...m.values()].sort((a, b) => b.pages.size - a.pages.size).slice(0, 400).map((e) => ({ src: e.src, url: e.url, alts: [...e.alts].slice(0, 5), noAlt: e.noAlt, unknown: !!e.unknown && !e.noAlt && !e.alts.size, uses: e.uses, pages: e.pages.size, sample: [...e.pages].slice(0, 3), natural: e.natural, bytes: e.bytes, sel: e.sel })); })(),
+  issues, designSystem, designRules, fonts, navCount, agentReadiness: raw.site ? { llmsTxt: raw.site.llmsTxt, aiBlocked: raw.site.aiBlocked } : null, settings: raw.site?.settings ? { ...raw.site.settings, inCode: (() => { try { const dirs = [ROOT ? path.join(repo, ROOT) : null, repo].filter(Boolean); const files = []; for (const d of dirs) for (const f of ['next.config.ts', 'next.config.mjs', 'next.config.js', 'vercel.json']) { const fp = path.join(d, f); if (fs.existsSync(fp)) files.push({ file: path.relative(repo, fp), text: fs.readFileSync(fp, 'utf8') }); } return codeRedirects(files); } catch { return []; } })() } : null,
 };
 fs.writeFileSync(path.join(outDir, 'data.json'), JSON.stringify(out));
 const k = {}; issues.forEach((i) => (k[i.kind] = (k[i.kind] || 0) + 1));

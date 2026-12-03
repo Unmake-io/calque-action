@@ -242,7 +242,7 @@ async function reportEdits() {
   // page addresses and redirects (3 Dec 2026): checked over HTTP, merged into the page's own check of the same request
   const { checkRedirects } = await import('./edit-check.mjs');
   const allEdits = (() => { try { return JSON.parse(fs.readFileSync(editsFile, 'utf8')); } catch { return []; } })();
-  const http = await checkRedirects(site, allEdits.filter((e) => (e.items || []).some((i) => i.changes?.redirect || i.changes?.path)), process.env.VERCEL_BYPASS_SECRET ? { 'x-vercel-protection-bypass': process.env.VERCEL_BYPASS_SECRET } : {}).catch(() => []);
+  const http = await checkRedirects(site, allEdits.filter((e) => (e.items || []).some((i) => i.changes?.redirect || i.changes?.path || i.scope === 'site' || i.scope === 'newpage' || (i.scope === 'media' && i.changes?.src))), process.env.VERCEL_BYPASS_SECRET ? { 'x-vercel-protection-bypass': process.env.VERCEL_BYPASS_SECRET } : {}).catch(() => []);
   const byId = new Map(pages.flatMap((p) => p.editCheck || []).map((c) => [c.id, c]));
   for (const h of http) {
     const c = byId.get(h.id);

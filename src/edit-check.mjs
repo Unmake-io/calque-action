@@ -43,6 +43,34 @@ export function measureEdits(items) {
   // redirects are checked over HTTP after the scan (`checkRedirects`), not here.
   const metaOf = (sel) => document.querySelector(sel)?.getAttribute('content') || '';
   const out = items.map((it) => {
+    if (it.scope === 'site' || it.scope === 'newpage') return { found: 0, props: {} }; // checked over HTTP after the scan (siteProps)
+    if (it.scope === 'collection') {
+      // a template's fixed parts must show, in order, around whatever the item's fields put there
+      const fits = (val, tpl) => { const parts = String(tpl || '').split(/\{[\w.-]+\}/).map((x) => norm(x)).filter(Boolean); let at = 0; const v = norm(val); for (const x of parts) { const i = v.indexOf(x, at); if (i < 0) return false; at = i + x.length; } return !!v; };
+      const props = {};
+      for (const [p, c] of Object.entries(it.changes || {})) {
+        if (p === 'title') props[p] = fits(document.title, c.to) ? 'done' : 'not';
+        else if (p === 'description') props[p] = fits(metaOf('meta[name="description"]'), c.to.replace(/\{[\w.-]+\}$/, '')) ? 'done' : 'not';
+        else if (p === 'image') { const now = metaOf('meta[property="og:image"]'); const file = (u) => String(u || '').split('?')[0].split('/').pop(); props[p] = now && (/^[{/]/.test(c.to) ? !c.from || file(now) !== file(c.from) : file(now) === file(c.to) || (c.from && file(now) !== file(c.from))) ? 'done' : 'not'; }
+      }
+      return { found: 1, props };
+    }
+    if (it.scope === 'media') {
+      // the picture by its address (Next's image optimizer carries the original in ?url=), on this page
+      const key = (u) => { try { const x = new URL(u, location.href); const inner = x.pathname.startsWith('/_next/image') ? x.searchParams.get('url') : null; const y = inner ? new URL(inner, location.href) : x; return y.origin === location.origin ? y.pathname : y.origin + y.pathname; } catch { return ''; } };
+      const imgs = [...document.images];
+      const props = {};
+      if (it.changes?.altAll) {
+        const mine = imgs.filter((i) => (it.assets || []).some((a) => key(a.src) === key(i.currentSrc || i.src)));
+        if (!mine.length) return { found: 0, props };
+        const ok = mine.filter((i) => i.hasAttribute('alt')).length;
+        props.altAll = ok === mine.length ? 'done' : ok ? 'partial' : 'not';
+        return { found: mine.length, props };
+      }
+      const mine = imgs.filter((i) => key(i.currentSrc || i.src) === key(it.asset));
+      if (it.changes?.alt) { if (!mine.length) return { found: 0, props }; const ok = mine.filter((i) => norm(i.getAttribute('alt')) === norm(it.changes.alt.to)).length; props.alt = ok === mine.length ? 'done' : ok ? 'partial' : 'not'; }
+      return { found: mine.length ? mine.length : 0, props };
+    }
     if (it.scope === 'meta' || it.scope === 'redirect') {
       const props = {};
       for (const [p, c] of Object.entries(it.changes || {})) {
@@ -193,9 +221,53 @@ export async function checkRedirects(site, edits, headers = {}) {
       const r = it.changes?.redirect, p = it.changes?.path;
       if (r?.from && r?.to) { any = true; props.redirect = r.remove ? ((await go(r.from))?.status === 404 || !lands(await go(r.from), r.to) ? 'done' : 'not') : lands(await go(r.from), r.to) ? 'done' : 'not'; }
       if (p?.from && p?.to) { any = true; const old = await go(p.from), now = await go(p.to); props.path = lands(old, p.to) && now?.status === 200 ? 'done' : now?.status === 200 ? 'partial' : 'not'; }
+      if (it.scope === 'site') { any = true; Object.assign(props, await siteProps(it.changes || {}, go)); }
+      if (it.scope === 'newpage' && it.changes?.page?.to) { any = true; const r = await go(it.changes.page.to); const html = r && r.status === 200 ? await r.text() : ''; const title = (html.match(/<title[^>]*>([^<]*)/i) || [])[1] || ''; props.page = r?.status === 200 ? (!it.changes.title?.to || title.toLowerCase().includes(String(it.changes.title.to).toLowerCase().slice(0, 40)) ? 'done' : 'partial') : 'not'; }
+      if (it.scope === 'media' && it.changes?.src?.to && it.asset) { any = true; props.src = await sameFile(base, it.asset, it.changes.src.to, headers); }
       items.push({ found: Object.keys(props).length ? 1 : 0, props });
     }
     if (any) out.push({ id: e.id, items });
   }
   return out;
+}
+
+// Site settings (3 Dec 2026, `scope: 'site'`): read from what a visitor gets, like the scan's Settings data.
+const fileOf = (u) => String(u || '').split('?')[0].split('/').pop();
+const nrm = (t) => String(t || '').replace(/\r/g, '').split('\n').map((l) => l.trim()).filter(Boolean).join('\n');
+export async function siteProps(c, go) {
+  const { readHead, readNotFound, readRobots } = await import('./site-settings.mjs');
+  const props = {};
+  let head = null;
+  const home = async () => { if (!head) { const r = await go('/'); head = r && r.status === 200 ? readHead(await r.text(), new URL(r.url || 'https://x/').origin) : {}; } return head; };
+  const swapped = (now, ch) => !!now && (now === ch.to || fileOf(now) === fileOf(ch.to) || (ch.from ? fileOf(now) !== fileOf(ch.from) : true));
+  if (c.favicon) props.favicon = swapped((await home()).favicon, c.favicon) ? 'done' : 'not';
+  if (c.image) props.image = swapped((await home()).image, c.image) ? 'done' : 'not';
+  if (c.headCode?.to) {
+    const src = c.headCode.to.match(/src\s*=\s*["']([^"']+)/i)?.[1], id = c.headCode.to.match(/\b(G-[A-Z0-9]{6,}|GTM-[A-Z0-9]{4,}|UA-\d+-\d+)\b/)?.[1];
+    const r = await go('/'); const html = r && r.status === 200 ? await r.text() : '';
+    if (src) { let host = ''; try { host = new URL(src, 'https://x/').host; } catch {} props.headCode = host && html.includes(host === 'x' ? src : host) ? 'done' : 'not'; }
+    else if (id) props.headCode = html.includes(id) ? 'done' : 'not';
+  }
+  if (c.removeTool?.to) props.removeTool = ((await home()).tools || []).includes(c.removeTool.to) ? 'not' : 'done';
+  if (c.notFound) {
+    const r = await go('/calque-not-found-' + Math.random().toString(36).slice(2, 8));
+    const html = r && r.status < 300 ? await r.text() : '';
+    const nf = readNotFound(r?.status || 0, html);
+    const said = [c.notFound.to?.title].filter(Boolean).every((t) => html.toLowerCase().includes(String(t).toLowerCase().slice(0, 60)));
+    props.notFound = nf.status === 404 && nf.custom && said ? 'done' : nf.status === 404 && nf.custom ? 'partial' : 'not';
+  }
+  if (c.robots?.to != null) { const r = await go('/robots.txt'); const rb = readRobots(r && r.status === 200 ? await r.text() : ''); props.robots = rb.found && nrm(rb.text) === nrm(c.robots.to) ? 'done' : 'not'; }
+  if (c.sitemap) { const r = await go('/sitemap.xml'); const t = r && r.status === 200 ? (await r.text()).slice(0, 4000) : ''; props.sitemap = /<(urlset|sitemapindex)\b/.test(t) ? 'done' : 'not'; }
+  return props;
+}
+
+// a picture replaced in place keeps its address: done when the site serves the uploaded file's bytes there, or when the
+// page no longer uses the old address at all (the agent gave the new file another name)
+async function sameFile(base, asset, blob, headers) {
+  const { createHash } = await import('node:crypto');
+  const hash = async (u, h = {}) => { try { const r = await fetch(u, { headers: { 'user-agent': 'CalqueBot', ...h } }); return r.ok ? createHash('sha256').update(Buffer.from(await r.arrayBuffer())).digest('hex') : null; } catch { return null; } };
+  const url = /^https?:/.test(asset) ? asset : base + asset;
+  const [a, b] = await Promise.all([hash(url, /^https?:/.test(asset) ? {} : headers), hash(blob)]);
+  if (a && b && a === b) return 'done';
+  return a ? 'not' : 'partial';
 }

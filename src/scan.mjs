@@ -1,6 +1,7 @@
 // Calque prototype scanner: repo routes x live site.
 // usage: node scan.mjs <repoDir> <siteOrigin> <outDir>
 // env: PAGEWISE_ONLY (comma-separated routes to rescan), PAGEWISE_SAMPLES, PAGEWISE_CONCURRENCY, PAGEWISE_CHROME, VERCEL_BYPASS_SECRET
+import { readHead, readNotFound, readRobots } from './site-settings.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { oidcToken, OIDC_HEADER } from './oidc.mjs';
@@ -380,7 +381,7 @@ async function worker(list = queue, ctx = browser, cookies = null) {
         for (const r of res) { const k = r.initiatorType === 'script' ? 'script' : r.initiatorType === 'img' || /\.(png|jpe?g|webp|avif|gif|svg)(\?|$)/i.test(r.name) ? 'img' : /\.css(\?|$)/.test(r.name) || r.initiatorType === 'link' && /css/.test(r.name) ? 'css' : /\.(woff2?|ttf|otf)(\?|$)/.test(r.name) ? 'font' : 'other'; by[k] += size(r); }
         const sizeOf = Object.fromEntries(res.map((r) => [r.name, size(r)]));
         const images = [...document.images].filter((i) => i.currentSrc && i.getBoundingClientRect().width > 0).map((i) => ({
-          src: i.currentSrc, bytes: sizeOf[i.currentSrc] || 0, natural: i.naturalWidth, shown: Math.round(i.getBoundingClientRect().width),
+          src: i.currentSrc, alt: i.getAttribute('alt'), attr: (i.getAttribute('src') || '').slice(0, 500), bytes: sizeOf[i.currentSrc] || 0, natural: i.naturalWidth, shown: Math.round(i.getBoundingClientRect().width),
           noDims: !(i.getAttribute('width') && i.getAttribute('height')) && getComputedStyle(i).aspectRatio === 'auto', lazy: i.loading === 'lazy', sel: sel(i), top: Math.round(i.getBoundingClientRect().top + scrollY), priority: (i.getAttribute('fetchpriority') || '').toLowerCase(),
         }));
         // Parser-inserted scripts only: scripts a framework adds later (Next.js prefetches) are async by nature, even
@@ -1023,6 +1024,14 @@ const textOf = (html) => (html.match(/<body[\s\S]*<\/body>/i)?.[0] || html).repl
 let ri = 0;
 await Promise.all(Array.from({ length: 8 }, async () => { while (ri < results.length) { const r = results[ri++]; if (!r.agents || r.signedIn) continue; try { const raw = await (await fetch(origin + r.path, fetchOpts)).text(); r.agents.rawText = textOf(raw); r.rawHtml = raw.slice(0, 2e6); } catch {} } }));
 const site = { robots, llmsTxt: false, aiBlocked: [] };
+{ // Site settings (3 Dec 2026): favicon, default share image, tools in the head, not-found page, robots.txt, sitemap
+  const settings = { robots: readRobots(robots), sitemap: { urls: sitemap.size, files: (smList.length ? smList : [origin + '/sitemap.xml']).slice(0, 10), declared: smList.length > 0 } };
+  try { const h = await fetch(origin + '/', fetchOpts); if (h.ok) Object.assign(settings, readHead(await h.text(), origin)); } catch {}
+  try { const n = await fetch(origin + '/calque-not-found-' + Math.random().toString(36).slice(2, 8), { ...fetchOpts, redirect: 'manual' }); settings.notFound = readNotFound(n.status, n.status >= 300 && n.status < 400 ? '' : (await n.text()).slice(0, 200000)); if (n.status >= 300 && n.status < 400) settings.notFound.redirect = n.headers.get('location'); } catch {}
+  if (settings.favicon) { try { const f = await fetch(settings.favicon, { ...fetchOpts, method: 'HEAD' }); settings.faviconOk = f.ok; } catch { settings.faviconOk = false; } }
+  else { try { const f = await fetch(origin + '/favicon.ico', { ...fetchOpts, method: 'HEAD' }); if (f.ok) { settings.favicon = origin + '/favicon.ico'; settings.faviconOk = true; } } catch {} }
+  site.settings = settings;
+}
 try { const l = await fetch(origin + '/llms.txt', fetchOpts); site.llmsTxt = l.ok && !/<html/i.test((await l.text()).slice(0, 200)); } catch {}
 { // AI crawlers fully disallowed in robots.txt
   const groups = robots.split(/\n(?=user-agent)/i);
@@ -1235,6 +1244,8 @@ site.robotsBlocksAll = /disallow:\s*\/\s*($|\n)/i.test(robots.split(/\n(?=user-a
 site.sitemapHosts = Object.fromEntries(sitemapHosts);
 site.sitemapFound = sitemap.size > 0;
 site.checked = checked;
+// redirects seen on the site (links and sitemap URLs that answered 3xx), for the Settings tab's Redirects
+if (site.settings) site.settings.redirects = Object.entries(checked).filter(([, c]) => c.chain?.length && c.final).map(([p, c]) => { let to = c.final; try { const u = new URL(c.final); if (u.origin === origin) to = u.pathname + u.search; } catch {} return { from: p, to, hops: c.chain.length, status: c.status }; }).filter((r) => r.to !== r.from).slice(0, 300);
 site.shareImages = shareImages;
 
 // Stylesheets: fetched once, url() made absolute, stored by content hash and linked from every snapshot.
