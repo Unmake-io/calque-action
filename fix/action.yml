@@ -1,0 +1,27 @@
+name: Calque fix
+description: Makes the fixes "Fix it" asked for in Calque that need a command (a dependency updated to its fixed version, the site's own pictures resized and converted to WebP), without AI, then opens a pull request.
+inputs:
+  request:
+    description: The Calque request to run (given by Calque when it starts the workflow).
+    required: true
+  token:
+    description: Calque project token (CALQUE_TOKEN).
+    required: true
+  api-url:
+    description: Calque API.
+    required: false
+    default: ''
+  github-token:
+    description: Token that pushes the branch and opens the pull request.
+    required: false
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        CALQUE_REQUEST: ${{ inputs.request }}
+        CALQUE_TOKEN: ${{ inputs.token }}
+        CALQUE_API_URL: ${{ inputs.api-url }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: node "${{ github.action_path }}/fix.mjs"

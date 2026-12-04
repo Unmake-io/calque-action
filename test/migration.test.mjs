@@ -123,9 +123,10 @@ test('animations: Webflow interactions read from the published webflow.js', asyn
   const html = '<html data-wf-page="pg1"><body><h2 data-w-id="el1" class="heading big">Hi</h2><div class="card">c</div></body></html>';
   const a = ixFor(ix, html);
   assert.equal(a.by, 'webflow');
-  assert.deepEqual(a.fx[0], { on: 'scrolled into view', sel: '.heading', offset: '10%', from: { opacity: 0, y: 40 }, to: { opacity: 1, y: 0 }, d: 0.6, dl: 0.2, e: [0.25, 1, 0.5, 1], n: 1 });
+  assert.deepEqual(a.fx[0], { on: 'scrolled into view', sel: '.heading', offset: '10%', from: { opacity: 0, y: 40 }, to: { opacity: 1, y: 0 }, d: 0.6, dl: 0.2, e: [0.25, 1, 0.5, 1], n: 1, wids: ['el1'] });
   assert.deepEqual(a.fx[1], { on: 'hover', sel: '.card → .card-img inside it', to: { scale: 1.05 }, d: 0.3, e: [0.25, 0.1, 0.25, 1], n: 1 });
-  assert.equal(a.n, 2, 'the menu event and the other page are left out');
+  assert.equal(a.n, 3, 'the other page is left out; the menu animation counts (4 Dec 2026)');
+  assert.deepEqual(a.fx[2], { on: 'menu opens', sel: '.heading', from: { opacity: 0, y: 40 }, to: { opacity: 1, y: 0 }, d: 0.6, dl: 0.2, e: [0.25, 1, 0.5, 1], n: 1, wids: ['el1'] });
   const { fxText } = await import('../../web/lib/migration.ts');
   assert.equal(fxText([a.fx[0]]), 'scrolled into view (.heading) at 10% offset: from opacity 0, y 40px to opacity 1, y 0px, 0.6 s, delay 0.2 s, ease cubic-bezier(0.25, 1, 0.5, 1) (1 element)');
 });

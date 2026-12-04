@@ -72,6 +72,8 @@ export function measureEdits(items) {
       if (it.changes?.alt) { if (!mine.length) return { found: 0, props }; const ok = mine.filter((i) => norm(i.getAttribute('alt')) === norm(it.changes.alt.to)).length; props.alt = ok === mine.length ? 'done' : ok ? 'partial' : 'not'; }
       return { found: mine.length ? mine.length : 0, props };
     }
+    // an issue fixed by Calque (4 Dec 2026): the next production scan says whether it is gone, nothing to measure here
+    if (it.scope === 'fix') return { found: 1, props: {} };
     if (it.scope === 'meta' || it.scope === 'redirect') {
       const props = {};
       for (const [p, c] of Object.entries(it.changes || {})) {

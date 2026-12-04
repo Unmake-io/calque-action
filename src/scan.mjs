@@ -384,7 +384,7 @@ async function worker(list = queue, ctx = browser, cookies = null) {
         for (const r of res) { const k = r.initiatorType === 'script' ? 'script' : r.initiatorType === 'img' || /\.(png|jpe?g|webp|avif|gif|svg)(\?|$)/i.test(r.name) ? 'img' : /\.css(\?|$)/.test(r.name) || r.initiatorType === 'link' && /css/.test(r.name) ? 'css' : /\.(woff2?|ttf|otf)(\?|$)/.test(r.name) ? 'font' : 'other'; by[k] += size(r); }
         const sizeOf = Object.fromEntries(res.map((r) => [r.name, size(r)]));
         const images = [...document.images].filter((i) => i.currentSrc && i.getBoundingClientRect().width > 0).map((i) => ({
-          src: i.currentSrc, alt: i.getAttribute('alt'), attr: (i.getAttribute('src') || '').slice(0, 500), bytes: sizeOf[i.currentSrc] || 0, natural: i.naturalWidth, shown: Math.round(i.getBoundingClientRect().width),
+          src: i.currentSrc, alt: i.getAttribute('alt'), attr: (i.getAttribute('src') || '').slice(0, 500), bytes: sizeOf[i.currentSrc] || 0, natural: i.naturalWidth, nh: i.naturalHeight, shown: Math.round(i.getBoundingClientRect().width),
           noDims: !(i.getAttribute('width') && i.getAttribute('height')) && getComputedStyle(i).aspectRatio === 'auto', lazy: i.loading === 'lazy', sel: sel(i), top: Math.round(i.getBoundingClientRect().top + scrollY), priority: (i.getAttribute('fetchpriority') || '').toLowerCase(),
         }));
         // Parser-inserted scripts only: scripts a framework adds later (Next.js prefetches) are async by nature, even

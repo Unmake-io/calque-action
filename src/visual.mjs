@@ -138,31 +138,56 @@ export async function difference(browser, a, b) {
 }
 
 // pages: [{ path, src: Upload | url (kept from an earlier check), tgt: Upload }]; returns [{ path, diff, src, tgt, hs, ht, error? }].
-export async function visualCheck({ source, target, pages, log = () => {}, budgetMs = 6 * 60000 }) {
+// hashes: the target pages' HTML as just read (path → hash). A page whose HTML and old-site picture are those of the
+// last comparison keeps that comparison's result: same HTML, same assets, same picture (4 Dec 2026).
+export async function visualCheck({ source, target, pages, hashes = {}, log = () => {}, budgetMs = 6 * 60000 }) {
   if (!pages?.length) return [];
   const { default: puppeteer } = await import('puppeteer-core');
   const { put } = await import('@vercel/blob');
-  const browser = await puppeteer.launch({ executablePath: process.env.CALQUE_CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  // tabs never throttled in the background: several pages are captured at once (4 Dec 2026)
+  const browser = await puppeteer.launch({ executablePath: process.env.CALQUE_CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'] });
   const t0 = Date.now(), out = [];
   const up = async (u, buf) => (await put(u.pathname, buf, { access: 'public', token: u.clientToken, contentType: 'image/jpeg', addRandomSuffix: true })).url;
   try {
-    for (const p of pages) {
-      if (Date.now() - t0 > budgetMs) { log(`visual: time budget reached, ${pages.length - out.length} pages left`); break; }
-      const r = { path: p.path };
-      const t = await capture(browser, target.replace(/\/$/, '') + p.path);
+    // Pages three at a time, and the old and new site of a page at the same time (4 Dec 2026, Mailpool: 18 pages one
+    // after the other took 6 min 48 of a 7 min 20 comparison). Each page has its own tab, so captures never share a
+    // scroll position or a style; the results keep the pages' order.
+    let kept = 0;
+    const one = async (p) => {
+      const th = hashes[p.path], was = p.prev;
+      // and never older than a day, whatever the HTML says
+      if (th && was?.th === th && was.tgt && typeof p.src === 'string' && typeof was.diff === 'number' && was.at && Date.now() - Date.parse(was.at) < 864e5) {
+        kept++;
+        return { path: p.path, src: p.src, hs: p.hs, ms: p.ms, tgt: was.tgt, ht: was.ht, mt: was.mt, diff: was.diff, th, at: was.at };
+      }
+      const r = { path: p.path, th, at: new Date().toISOString() };
+      const tP = capture(browser, target.replace(/\/$/, '') + p.path);
+      const sP = typeof p.src === 'string' ? null : capture(browser, source.replace(/\/$/, '') + p.path);
+      const t = await tP;
       let s;
       if (typeof p.src === 'string') { // kept from an earlier check
         try { const res = await fetch(p.src); s = res.ok ? { buf: Buffer.from(await res.arrayBuffer()), h: p.hs } : null; } catch { s = null; }
         r.src = p.src; r.hs = p.hs; if (p.ms) r.ms = p.ms;
       }
-      if (!s) { s = await capture(browser, source.replace(/\/$/, '') + p.path); if (s.buf && p.srcUp) { r.src = await up(p.srcUp, s.buf).catch(() => undefined); r.hs = s.h; } if (s.motion) r.ms = s.motion; }
+      if (!s) { s = await (sP || capture(browser, source.replace(/\/$/, '') + p.path)); if (s.buf && p.srcUp) { r.src = await up(p.srcUp, s.buf).catch(() => undefined); r.hs = s.h; } if (s.motion) r.ms = s.motion; }
       // An old capture kept from before animations were measured: measure them once now (the picture stays as kept).
       if (s && !r.ms) { const m = await capture(browser, source.replace(/\/$/, '') + p.path); if (m.motion) r.ms = m.motion; }
       if (t.motion) r.mt = t.motion;
       if (t.buf && p.tgt) { r.tgt = await up(p.tgt, t.buf).catch(() => undefined); r.ht = t.h; }
       if (s?.buf && t.buf) r.diff = await difference(browser, s.buf, t.buf); else r.error = t.error || s?.error || 'not captured';
-      out.push(r);
-    }
+      return r;
+    };
+    let next = 0, left = 0;
+    const slots = Array(pages.length);
+    await Promise.all(Array.from({ length: Math.min(3, pages.length) }, async () => {
+      while (next < pages.length) {
+        if (Date.now() - t0 > budgetMs) { left = pages.length - next; next = pages.length; break; }
+        const k = next++; slots[k] = await one(pages[k]);
+      }
+    }));
+    if (left) log(`visual: time budget reached, ${left} pages left`);
+    out.push(...slots.filter(Boolean));
+    if (kept) log(`visual: ${kept} unchanged pages kept from the last comparison`);
   } finally { await browser.close().catch(() => {}); }
   log(`visual: ${out.length} pages compared`);
   return out;
