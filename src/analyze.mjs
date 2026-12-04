@@ -6,6 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fingerprint } from './fingerprint.mjs';
 import { buildSourceIndex } from './source-index.mjs';
+import { langChecks, langFolders } from './i18n.mjs';
 
 const [repo, outDir] = process.argv.slice(2);
 const raw = JSON.parse(fs.readFileSync(path.join(outDir, 'raw.json'), 'utf8'));
@@ -188,6 +189,18 @@ if (smCanon.length && !REVIEW) add({ kind: 'Indexing', severity: 'medium', title
 const otherHosts = Object.entries(site.sitemapHosts || {}).filter(([h]) => h !== prodHost);
 if (otherHosts.length && !REVIEW) add({ kind: 'Indexing', severity: 'high', title: `Sitemap lists URLs on another domain: ${otherHosts.map(([h]) => h).join(', ')}`, detail: otherHosts.map(([h, n]) => `${pl(n, 'URL')} on ${h}`).join(' · ') + `. Search engines ignore sitemap URLs outside ${prodHost}.`, pages: ['/'], file: sitemapFile, hints: grep(otherHosts[0][0].replace(/\./g, '\\.')).slice(0, 2), expected: `Every URL on https://${prodHost}`, rule: 'sitemap-host' });
 if (site.sitemapFound === false && !raw.partial) add({ kind: 'Indexing', severity: 'medium', title: 'No sitemap found', detail: 'Neither robots.txt nor /sitemap.xml points to one.', pages: ['/'], expected: 'app/sitemap.ts, declared in robots.txt', rule: 'no-sitemap' });
+// Languages (4 Dec 2026, i18n.mjs): hreflang alternates, x-default, return links, <html lang> per language folder and
+// each language in the sitemap, from the rendered pages and the heads of the sitemap URLs read above.
+{
+  const ent = new Map();
+  for (const [p, c] of Object.entries(checked).filter(([, c]) => c.fromSitemap || c.read)) ent.set(p, { path: p, status: c.status, noindex: /noindex/i.test((c.xRobots || '') + ' ' + (c.robots || '')), inSitemap: !!c.fromSitemap, lang: c.status === 200 ? (c.lang || '') : undefined, hreflang: c.status === 200 ? (c.hreflang || []) : undefined });
+  for (const p of live0) ent.set(p.path, { path: p.path, status: p.status || 200, noindex: isNoindex(p), inSitemap: !!p.inSitemap, lang: p.lang ?? undefined, hreflang: Array.isArray(p.hreflang) ? p.hreflang : undefined });
+  const head = grep('hreflang|alternates\\s*:|languages\\s*:').slice(0, 2);
+  const layout = ['app/layout.tsx', 'app/layout.jsx', 'src/app/layout.tsx', 'app/[lang]/layout.tsx', 'app/[locale]/layout.tsx', 'pages/_document.tsx', 'src/layouts/Layout.astro', 'src/app.html', 'app.vue', 'nuxt.config.ts'].map(inRoot).find((f) => fs.existsSync(path.join(repo, f)));
+  for (const i of langChecks([...ent.values()], { host: prodHost, sitemapRead: site.sitemapFound !== false })) {
+    add({ kind: 'Indexing', ...i, ...(i.rule === 'sitemap-language' ? { file: sitemapFile } : head.length ? { hints: head } : layout ? { file: layout } : {}) });
+  }
+}
 // Internal links, grouped by target: one broken target is one fix, wherever it is linked from.
 for (const [target, c] of Object.entries(checked)) {
   if (!c.from?.length) continue;
@@ -491,7 +504,7 @@ if (slow.length) add({ kind: 'Performance', severity: 'low', title: `Main conten
 }
 // Slow first byte, measured from GitHub's runner (so only past a generous limit, on several pages)
 { const slowSrv = live.filter((p) => !p.signedIn && p.perf.ttfb > 1200);
-  if (slowSrv.length >= Math.min(2, live.length)) add({ kind: 'Performance', severity: 'medium', title: `The server answers slowly on ${pl(slowSrv.length, 'page')}`, detail: `First byte after ${slowSrv.slice(0, 5).map((p) => `${(p.perf.ttfb / 1000).toFixed(1)} s on ${p.path}`).join(', ')} (measured from GitHub's runner, so add or remove a little for distance).`, pages: slowSrv.map((p) => p.path), file: routeInfo.get(slowSrv[0].path)?.file, expected: 'Under 800 ms: render these pages statically or cache them (ISR, revalidate), and keep database calls out of the first render', rule: 'slow-server' });
+  if (slowSrv.length && slowSrv.length >= Math.min(2, live.length)) add({ kind: 'Performance', severity: 'medium', title: `The server answers slowly on ${pl(slowSrv.length, 'page')}`, detail: `First byte after ${slowSrv.slice(0, 5).map((p) => `${(p.perf.ttfb / 1000).toFixed(1)} s on ${p.path}`).join(', ')} (measured from GitHub's runner, so add or remove a little for distance).`, pages: slowSrv.map((p) => p.path), file: routeInfo.get(slowSrv[0].path)?.file, expected: 'Under 800 ms: render these pages statically or cache them (ISR, revalidate), and keep database calls out of the first render', rule: 'slow-server' });
 }
 // Compression and caching
 { const D = raw.site?.delivery || {};
@@ -792,7 +805,11 @@ for (const r of dyn) {
 // Product pages scanned with the test account.
 for (const p of pages.filter((x) => x.signedIn)) tree.push({ type: 'page', group: 'Signed-in pages', route: p.route, file: routeInfo.get(p.route)?.file, path: p.path, title: p.title || p.path, issues: pageIssues(p.path).length });
 
+// The site's language folders (4 Dec 2026): the viewer lists them apart from the primary language's pages.
+const allPaths = [...new Set([...pages.filter((p) => !p.signedIn).map((p) => p.path), ...smChecked.filter(([, c]) => c.status === 200).map(([p]) => p)])];
+const languages = langFolders(allPaths).map((code) => ({ code, count: allPaths.filter((p) => p === `/${code}` || p.startsWith(`/${code}/`)).length }));
 const out = {
+  languages,
   site: raw.origin, repo: process.env.GITHUB_REPOSITORY || (process.env.PAGEWISE_PUBLIC === '1' ? null : path.basename(path.resolve(repo))), scannedAt: raw.scannedAt,
   stats: { routes: raw.routes.length + raw.privateRoutes.length, publicRoutes: raw.routes.length, privateRoutes: raw.privateRoutes.length, sitemapUrls: raw.sitemapCount, scanned: pages.length, issues: issues.length, notInCode: (raw.notInCode || []).length },
   tree, privateRoutes: raw.privateRoutes.map((r) => ({ ...r, scanned: pages.some((p) => p.signedIn && p.route === r.route) })), signedIn: raw.site?.signedIn || null,

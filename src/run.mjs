@@ -310,7 +310,7 @@ async function saveDirect(data, meta, token) {
   try {
     const pages = Object.values(data.pages).map(({ issues, ...p }) => p);
     const issues = data.issues.map((i) => ({ ...i, fingerprint: fingerprint(i) }));
-    const report = { site: data.site, repo: data.repo, scannedAt: data.scannedAt, stats: data.stats, tree: data.tree, privateRoutes: data.privateRoutes, designSystem: data.designSystem, designRules: data.designRules || null, agentReadiness: data.agentReadiness || null, fonts: data.fonts, navCount: data.navCount, moved: data.moved || null };
+    const report = { site: data.site, repo: data.repo, scannedAt: data.scannedAt, stats: data.stats, tree: data.tree, languages: data.languages || [], privateRoutes: data.privateRoutes, designSystem: data.designSystem, designRules: data.designRules || null, agentReadiness: data.agentReadiness || null, fonts: data.fonts, navCount: data.navCount, moved: data.moved || null };
     await direct('ingest_scan', { p_token: token, p_meta: meta || {}, p_report: report, p_pages: pages, p_issues: issues, p_scanned: Object.keys(data.pages) });
     return true;
   } catch (e) { console.warn('Calque: direct save failed', String(e.message || e)); return false; }

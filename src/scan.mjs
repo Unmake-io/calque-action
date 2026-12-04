@@ -208,7 +208,9 @@ async function worker(list = queue, ctx = browser, cookies = null) {
         // every page gets them
         if (file && !Array.isArray(file) && file.result && ('mobile' in file.result || file.result.sameTemplate) && 'forms' in file.result) {
           fs.mkdirSync(path.join(outDir, 'blocks'), { recursive: true }); fs.writeFileSync(path.join(outDir, 'blocks', id + '.json'), JSON.stringify(file));
-          results.push({ ...file.result, ...q, id, fp, reused: prev, snapshot: false, image: false, rawHtml: servedHtml, editCheck: undefined });
+          // a result saved before the language checks: its hreflang read from the HTML just fetched
+          const extra = !('hreflang' in file.result) && servedHtml ? { hreflang: metaOf(servedHtml.split(/<\/head>/i)[0]).hreflang || [] } : {};
+          results.push({ ...file.result, ...extra, ...q, id, fp, reused: prev, snapshot: false, image: false, rawHtml: servedHtml, editCheck: undefined });
           process.stdout.write('=');
           continue;
         }
@@ -296,6 +298,7 @@ async function worker(list = queue, ctx = browser, cookies = null) {
             icon: document.querySelector('link[rel~="icon"]')?.href || null,
           },
           lang: document.documentElement.lang || null,
+          hreflang: [...document.querySelectorAll('link[rel~="alternate"][hreflang]')].map((l) => [l.getAttribute('hreflang'), l.href]),
           h1: [...document.querySelectorAll('h1')].map((h) => h.innerText.trim().slice(0, 120)),
           imgNoAlt: [...document.querySelectorAll('img:not([alt])')].length,
           links: [...new Set(links)],
@@ -1048,8 +1051,10 @@ phase('agents');
 // loading those pages in the browser.
 const scannedPaths = new Set(results.map((r) => r.path));
 const toCheck = new Map(); // path -> { fromSitemap, from:Set }
-const want = (p, o) => { if (scannedPaths.has(p)) return; if (!toCheck.has(p)) toCheck.set(p, { fromSitemap: false, from: new Set() }); const c = toCheck.get(p); if (o.sitemap) c.fromSitemap = true; if (o.route) c.route = o.route; if (o.from) c.from.add(o.from); };
+const want = (p, o) => { if (scannedPaths.has(p)) return; if (!toCheck.has(p)) toCheck.set(p, { fromSitemap: false, from: new Set() }); const c = toCheck.get(p); if (o.sitemap) c.fromSitemap = true; if (o.read) c.read = true; if (o.route) c.route = o.route; if (o.from) c.from.add(o.from); };
 for (const r of results) for (const l of r.links || []) if (!routes.some((x) => x.isPrivate && (l === x.route || l.startsWith(x.route + '/'))) && !matchRoute(routes, l)?.isPrivate) want(l, { from: r.path });
+// hreflang alternates on this host (4 Dec 2026): status and head read, so i18n.mjs can tell a broken alternate
+for (const r of results) for (const [, href] of r.hreflang || []) { try { const u = new URL(href, origin); if (u.origin === new URL(origin).origin) want(u.pathname.replace(/\/+$/, '') || '/', { read: true }); } catch {} }
 // Sitemap: every URL, dynamic items included (a page per CMS item is where a stale data source shows up). Each one
 // is read up to </head> only, so a few thousand URLs cost about half a minute and no browser.
 if (!ONLY) {
@@ -1070,7 +1075,10 @@ function metaOf(h) { // a declaration, so the sitemap pre-check can call probe()
     .slice(2).find((x) => x !== undefined);
   const robots = tags.filter((t) => /^<meta/i.test(t) && /^(robots|googlebot)$/i.test(attr(t, 'name') || '')).map((t) => attr(t, 'content') || '').join(', ');
   const canon = tags.find((t) => /^<link/i.test(t) && /(^|\s)canonical(\s|$)/i.test(attr(t, 'rel') || ''));
-  return { robots: robots || undefined, canonical: canon ? attr(canon, 'href') : undefined };
+  // languages (4 Dec 2026): the page's hreflang alternates and <html lang>, for the multilingual checks (i18n.mjs)
+  const hreflang = tags.filter((t) => /^<link/i.test(t) && /(^|\s)alternate(\s|$)/i.test(attr(t, 'rel') || '') && attr(t, 'hreflang')).map((t) => [attr(t, 'hreflang'), attr(t, 'href') || '']);
+  const lang = (h.match(/<html\b[^>]*\blang\s*=\s*["']?([\w-]+)/i) || [])[1];
+  return { robots: robots || undefined, canonical: canon ? attr(canon, 'href') : undefined, hreflang: hreflang.length ? hreflang : undefined, lang: lang || undefined };
 }
 async function probe(p, read) {
   const chain = []; let url = origin + p, res;
@@ -1094,7 +1102,7 @@ const tProbe = Date.now();
 preStop = true; // the rest is checked here, once
 { const list = [...toCheck.keys()].slice(0, PUBLIC_SCAN ? 300 : 6000); let k = 0;
   if (toCheck.size > list.length) console.log(`Indexing check: ${toCheck.size} URLs, the first ${list.length} were checked.`);
-  await Promise.all(Array.from({ length: sameHost ? 2 : 16 }, async () => { while (k < list.length) { const p = list[k++]; const c = toCheck.get(p); checked[p] = { ...(await ((c.fromSitemap && preProbe.get(p)) || probe(p, c.fromSitemap))), fromSitemap: c.fromSitemap, route: c.route, from: [...c.from].slice(0, 20) }; } })); }
+  await Promise.all(Array.from({ length: sameHost ? 2 : 16 }, async () => { while (k < list.length) { const p = list[k++]; const c = toCheck.get(p); checked[p] = { ...(await ((c.fromSitemap && preProbe.get(p)) || probe(p, c.fromSitemap || c.read))), fromSitemap: c.fromSitemap, ...(c.read ? { read: true } : {}), route: c.route, from: [...c.from].slice(0, 20) }; } })); }
 
 phase('links');
 // Share previews: each Open Graph / X image is fetched once, reading only its first bytes for the dimensions.
