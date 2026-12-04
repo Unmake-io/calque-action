@@ -21,6 +21,9 @@ const UA = 'Mozilla/5.0 (compatible; CalqueBot/1.0; +https://getcalque.com)';
 // blocked by host (Network.setBlockedURLs keeps the browser cache, unlike request interception)
 export const TRACKER_HOSTS = ['googletagmanager.com', 'google-analytics.com', 'analytics.google.com', 'doubleclick.net', 'googleadservices.com', 'connect.facebook.net', 'hotjar.com', 'hotjar.io', 'clarity.ms', 'segment.com', 'segment.io', 'intercom.io', 'intercomcdn.com', 'js.hs-scripts.com', 'js.hs-analytics.net', 'js.hs-banner.com', 'js.hsadspixel.net', 'crisp.chat', 'embed.tawk.to', 'js.driftt.com', 'static.zdassets.com', 'fullstory.com', 'mixpanel.com', 'amplitude.com', 'posthog.com', 'plausible.io', 'usefathom.com', 'snap.licdn.com', 'px.ads.linkedin.com', 'static.ads-twitter.com', 'analytics.tiktok.com', 'redditstatic.com', 'bat.bing.com', 'clearbit.com', 'consent.cookiebot.com', 'cdn.cookielaw.org'];
 const TRACKERS = TRACKER_HOSTS.map((h) => `*://*${h}/*`);
+// videos keep the network busy for the whole load (4 Dec 2026, Guideflow: 66 MB of webm and mp4, a page took a minute
+// to settle): blocked, so a video shows as its poster or an empty box in the pictures
+const MEDIA = ['*.mp4', '*.mp4?*', '*.webm', '*.webm?*', '*.mov', '*.mov?*', '*.m3u8*'];
 
 // In the page: finish what animates, give reveal-on-scroll elements their final state (as visual.mjs does).
 export function settle() {
@@ -96,7 +99,7 @@ export function outline(maxSections) {
     const firstP = el.querySelector('p'); const body = firstP && vis(firstP) ? type(firstP) : undefined;
     const buttons = [...el.querySelectorAll('a,button')].filter((b) => { if (!vis(b)) return false; const c = getComputedStyle(b); return rgb(c.backgroundColor) || parseFloat(c.borderTopWidth) > 0; }).filter((b) => n(b.textContent).length > 1 && n(b.textContent).length < 40).slice(0, 4).map((b) => { const c = getComputedStyle(b); return { text: n(b.textContent), href: b.getAttribute('href') || undefined, bg: rgb(c.backgroundColor) || undefined, color: rgb(c.color), radius: px(c.borderTopLeftRadius), border: parseFloat(c.borderTopWidth) > 0 ? `${px(c.borderTopWidth)}px ${rgb(c.borderTopColor)}` : undefined, pad: `${px(c.paddingTop)} ${px(c.paddingRight)}`, size: px(c.fontSize), weight: +c.fontWeight }; });
     const links = [...el.querySelectorAll('a')].filter(vis).filter((a) => !buttons.some((b) => b.text === n(a.textContent))).slice(0, 14).map((a) => n(a.textContent).slice(0, 40)).filter(Boolean);
-    const images = [...el.querySelectorAll('img,svg,video')].filter(vis).filter((m) => m.getBoundingClientRect().width >= 24).slice(0, 8).map((m) => { const rr = m.getBoundingClientRect(); return m.tagName === 'IMG' ? { src: m.currentSrc || m.src, alt: m.alt || undefined, w: Math.round(rr.width), h: Math.round(rr.height) } : { kind: m.tagName.toLowerCase(), w: Math.round(rr.width), h: Math.round(rr.height) }; });
+    const images = [...el.querySelectorAll('img,svg,video')].filter(vis).filter((m) => m.getBoundingClientRect().width >= 24).slice(0, 8).map((m) => { const rr = m.getBoundingClientRect(); return m.tagName === 'IMG' ? { src: m.currentSrc || m.src, alt: m.alt || undefined, w: Math.round(rr.width), h: Math.round(rr.height) } : m.tagName === 'VIDEO' ? { kind: 'video', src: m.currentSrc || m.src || m.querySelector('source')?.src || undefined, poster: m.poster || undefined, w: Math.round(rr.width), h: Math.round(rr.height) } : { kind: m.tagName.toLowerCase(), w: Math.round(rr.width), h: Math.round(rr.height) }; });
     const bgImg = cs.backgroundImage && cs.backgroundImage !== 'none' ? (/url\(["']?([^"')]+)/.exec(cs.backgroundImage)?.[1] || (cs.backgroundImage.includes('gradient') ? cs.backgroundImage.slice(0, 160) : undefined)) : undefined;
     out.push({
       i, sel: sel(el), role, tag: el.tagName.toLowerCase(), cls: [...el.classList].slice(0, 4).join(' ') || undefined, id: el.id || undefined,
@@ -305,7 +308,7 @@ async function open(browser, url, width) {
   await page.setUserAgent(UA);
   await page.setViewport({ width, height: 900, deviceScaleFactor: 1 });
   // analytics, tag managers, chat and session-replay scripts change nothing in the design and keep the network busy
-  await page.createCDPSession().then((c) => c.send('Network.setBlockedURLs', { urls: TRACKERS })).catch(() => {});
+  await page.createCDPSession().then((c) => c.send('Network.setBlockedURLs', { urls: [...TRACKERS, ...MEDIA] })).catch(() => {});
   const resp = await page.goto(url, { waitUntil: 'networkidle2', timeout: 30000 }).catch(() => null);
   if (!resp) { await page.close().catch(() => {}); return null; }
   const h = await page.evaluate(() => document.documentElement.scrollHeight);

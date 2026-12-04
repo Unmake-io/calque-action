@@ -2,6 +2,7 @@
 // usage: node scan.mjs <repoDir> <siteOrigin> <outDir>
 // env: PAGEWISE_ONLY (comma-separated routes to rescan), PAGEWISE_SAMPLES, PAGEWISE_CONCURRENCY, PAGEWISE_CHROME, VERCEL_BYPASS_SECRET
 import { readHead, readNotFound, readRobots } from './site-settings.mjs';
+import { scriptsOf } from './scripts.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { oidcToken, OIDC_HEADER } from './oidc.mjs';
@@ -1245,6 +1246,9 @@ if (!REVIEW && !ONLY && !PUBLIC_SCAN) {
   const seen = new Set(); security.secrets = security.secrets.filter((x) => { const k = x.type + x.value; if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 30);
 }
 phase('security');
+// the services the site loads (analytics, chat, consent, ads…), from its public pages as served (4 Dec 2026): Calque
+// connects to the analytics the site already uses instead of asking which one
+{ const by = new Map(); for (const r of results) if (r.rawHtml && !r.signedIn) for (const x of scriptsOf(r.rawHtml)) { const o = by.get(x.id) || { ...x, ids: [], pages: 0 }; o.ids = [...new Set([...o.ids, ...x.ids])].slice(0, 5); o.pages++; by.set(x.id, o); } site.services = [...by.values()]; }
 for (const r of results) delete r.rawHtml;
 site.security = security;
 site.signedIn = signedIn;
