@@ -43,6 +43,7 @@ export function measureEdits(items) {
   // redirects are checked over HTTP after the scan (`checkRedirects`), not here.
   const metaOf = (sel) => document.querySelector(sel)?.getAttribute('content') || '';
   const out = items.map((it) => {
+    if (it.scope === 'fields') return { found: 0, props: {} }; // a CMS structure change: closed by the agent (done_edits) or when the CMS sees the field
     if (it.scope === 'site' || it.scope === 'newpage') return { found: 0, props: {} }; // checked over HTTP after the scan (siteProps)
     if (it.scope === 'collection') {
       // a template's fixed parts must show, in order, around whatever the item's fields put there
