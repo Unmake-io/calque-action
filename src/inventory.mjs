@@ -645,13 +645,14 @@ async function main() {
   let raw = JSON.stringify({ which, inventory: inv }), gz = gzipSync(raw);
   // still too big: what repeats from page to page (effects, services, icons, asset samples) is kept on the first pages
   // only, fewer each time, until it fits; the pages, their words, forms and statuses always stay
-  for (let keep = 4000; gz.length > 4.2e6 && keep >= 250; keep = Math.floor(keep / 2)) {
+  // and under 9 MB of JSON: Calque saves it in one database statement, which has 3 seconds (Guideflow: 29.7 MB failed)
+  for (let keep = 4000; (gz.length > 4.2e6 || raw.length > 9e6) && keep >= 250; keep = Math.floor(keep / 2)) {
     let cut = 0;
-    for (const e of inv.entries.slice(keep)) if (e.page) for (const k of ['anim', 'svc', 'icons', 'asample']) if (e.page[k]) { delete e.page[k]; cut++; }
+    for (const e of inv.entries.slice(keep)) if (e.page) for (const k of ['anim', 'svc', 'icons', 'asample', 'ahosts', 'hh', 'feeds']) if (e.page[k]) { delete e.page[k]; cut++; }
     inv.trimmed = { keep, cut: (inv.trimmed?.cut || 0) + cut };
     raw = JSON.stringify({ which, inventory: inv }); gz = gzipSync(raw);
   }
-  console.log(`upload: ${(raw.length / 1e6).toFixed(1)} MB, ${(gz.length / 1e6).toFixed(1)} MB gzipped`);
+  console.log(`upload: ${(raw.length / 1e6).toFixed(1)} MB, ${(gz.length / 1e6).toFixed(1)} MB gzipped${inv.trimmed ? `; details kept on the first ${inv.trimmed.keep} pages` : ''}`);
   const r = await api(`${apiBase}/api/migrations/inventory`, { method: 'POST', headers: { ...auth, 'content-type': 'application/gzip' }, body: gz });
   if (!r.ok) throw new Error(`upload: ${r.status} ${await r.text().catch(() => '')}`);
 }
