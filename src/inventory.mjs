@@ -473,7 +473,10 @@ export async function readUrl(url, ix = null) {
     }
     const type = r.headers.get('content-type') || '';
     const out = { status: r.status, chain, final: cur !== url ? cur : undefined };
-    if (r.status === 200 && /html/.test(type)) { const x = extract(await r.text(), cur, ix); out.page = x; }
+    // Copied flat (5 Dec 2026): the strings extract() cuts from the page (title, links, effects…) are slices that keep
+    // the whole HTML alive in V8; on www.guideflow.com (heavy Webflow pages) 3,400 pages filled a 4 GB heap and the run
+    // died. A JSON round trip makes them strings of their own, and each page's HTML can go.
+    if (r.status === 200 && /html/.test(type)) { const x = extract(await r.text(), cur, ix); out.page = x && JSON.parse(JSON.stringify(x)); }
     else { try { await r.body?.cancel(); } catch {} if (r.status === 200) out.type = type.split(';')[0]; }
     return out;
   }
