@@ -1,4 +1,5 @@
 import { scriptsOf } from './scripts.mjs';
+import { gzipSync } from 'node:zlib';
 // Migration inventory (29 Nov 2026): every URL of a site read with plain HTTP, no browser, so a whole site costs
 // seconds, not minutes. Used to compare a site being left (Webflow, Framer, WordPress…) with the coded site that
 // replaces it: status and redirects, title, description, canonical, robots, H1, structured data, share image, words,
@@ -640,7 +641,18 @@ async function main() {
     catch (e) { console.log(`visual check skipped: ${String(e.message || e).slice(0, 200)}`); }
   }
   console.log(`${which}: ${inv.count} URLs read on ${site}${inv.timedOut ? ` (time budget reached, ${inv.left} left)` : inv.truncated ? ` (cap ${cap} reached)` : ''}${Object.keys(inv.sampled).length ? `; sampled: ${Object.entries(inv.sampled).map(([t, n]) => `${t} ${n} more`).join(', ')}` : ''}`);
-  const r = await api(`${apiBase}/api/migrations/inventory`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ which, inventory: inv }) });
+  // gzipped (5 Dec 2026): 10,000 pages of www.guideflow.com made a body over Vercel's 4.5 MB limit (413)
+  let raw = JSON.stringify({ which, inventory: inv }), gz = gzipSync(raw);
+  // still too big: what repeats from page to page (effects, services, icons, asset samples) is kept on the first pages
+  // only, fewer each time, until it fits; the pages, their words, forms and statuses always stay
+  for (let keep = 4000; gz.length > 4.2e6 && keep >= 250; keep = Math.floor(keep / 2)) {
+    let cut = 0;
+    for (const e of inv.entries.slice(keep)) if (e.page) for (const k of ['anim', 'svc', 'icons', 'asample']) if (e.page[k]) { delete e.page[k]; cut++; }
+    inv.trimmed = { keep, cut: (inv.trimmed?.cut || 0) + cut };
+    raw = JSON.stringify({ which, inventory: inv }); gz = gzipSync(raw);
+  }
+  console.log(`upload: ${(raw.length / 1e6).toFixed(1)} MB, ${(gz.length / 1e6).toFixed(1)} MB gzipped`);
+  const r = await api(`${apiBase}/api/migrations/inventory`, { method: 'POST', headers: { ...auth, 'content-type': 'application/gzip' }, body: gz });
   if (!r.ok) throw new Error(`upload: ${r.status} ${await r.text().catch(() => '')}`);
 }
 
