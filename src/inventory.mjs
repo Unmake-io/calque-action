@@ -1,4 +1,5 @@
 import { scriptsOf } from './scripts.mjs';
+import { customOf, foundOnTarget } from './custom-code.mjs';
 import { gzipSync } from 'node:zlib';
 // Migration inventory (29 Nov 2026): every URL of a site read with plain HTTP, no browser, so a whole site costs
 // seconds, not minutes. Used to compare a site being left (Webflow, Framer, WordPress…) with the coded site that
@@ -438,6 +439,9 @@ export function extract(html, url = 'https://x.invalid/', ix = null) {
     // the site's icons (4 Dec 2026, Mailpool: the rebuilt site had no favicon and nothing said so)
     icons: iconsOf(head, url),
     lang: attr((/<html\b[^>]*>/i.exec(html) || [''])[0], 'lang'),
+    // served by Webflow (5 Dec 2026, Guideflow: its blog and tutorials came from another engine on the same domain, so
+    // the import never had them): Webflow marks every page it serves with data-wf-page
+    wf: /\bdata-wf-page=/.test(html),
     ld: [...new Set(ld)].slice(0, 12),
     words: prose ? prose.split(' ').length : 0,
     text: hash(text.toLowerCase()),
@@ -447,10 +451,16 @@ export function extract(html, url = 'https://x.invalid/', ix = null) {
     hh: (() => { const css = (html.match(/<link\b[^>]*>/gi) || []).filter((t) => /stylesheet/i.test(attr(t, 'rel') || '')).map((t) => attr(t, 'href') || ''); return css.every((h) => /\/_next\/static\/|\/_astro\/|\/assets\/[^/]*[.-][A-Za-z0-9_-]{8,}\.css|[.-][a-f0-9]{8,}\.css|\?v=|\?dpl=/.test(h)) ? hash(html) : undefined; })(),
     imgs: imgs.length,
     noalt: imgs.filter((t) => attr(t, 'alt') === null).length,
+    // links search engines cannot follow (5 Dec 2026, Guideflow after its move: 70 tabs rebuilt as <a> without the href
+    // Webflow gave them, Lighthouse SEO 92 → 85): an <a> with no href, or a javascript: one
+    // (on a page Webflow serves, its tab links get their href from webflow.js once loaded: not counted there)
+    nohref: (body.match(/<a\b[^>]*>/gi) || []).filter((t) => { const h = attr(t, 'href'); if (h !== null && !/^\s*javascript:/i.test(h)) return false; return !(/\bdata-wf-page=/.test(html) && /\bw-tab-link\b/.test(attr(t, 'class') || '')); }).length,
     forms: (body.match(/<form\b/gi) || []).length,
     fset, feeds, ahosts, asample,
     // the third-party services the page loads (analytics, chat, consent…), compared before the switch (scripts.mjs)
     svc: scriptsOf(html),
+    // custom code written for the site, and CDN libraries (custom-code.mjs)
+    custom: (() => { const c = customOf(html, url); return c.code.length || c.libs.length ? c : undefined; })(),
     anim: withCode(webflowFx(ix, html) || animOf(html), codeOf(html)),
     imgsrc: [...new Set(imgs.map((t) => abs(attr(t, 'src'))).filter(Boolean))].slice(0, 30),
     links: [...body.matchAll(/<a\b[^>]*\shref\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/gi)].map((m) => decode(m[2] ?? m[3] ?? m[4] ?? '')),
@@ -552,6 +562,7 @@ export async function inventory(site, paths, { cap, crawl, budgetMs = 13 * 60000
         if (checkImages) for (const u of r.page.imgsrc || []) if (!imgPages.has(u)) imgPages.set(u, p);
         delete r.page.imgsrc;
         for (const k of ['fset', 'feeds', 'svc']) if (!r.page[k]?.length) delete r.page[k];
+        if (!r.page.custom) delete r.page.custom;
         if (!r.page.anim) delete r.page.anim;
         if (!Object.keys(r.page.ahosts || {}).length) { delete r.page.ahosts; delete r.page.asample; }
         // Site-wide feeds only (/feed/, /comments/feed/, a category's): WordPress also links a comments feed on every post.
@@ -629,11 +640,16 @@ async function main() {
   let paths, crawl = false, fromSitemap = null;
   if (which === 'target') {
     const r = await api(`${apiBase}/api/migrations/inventory`, { headers: auth }); if (!r.ok) throw new Error(`paths: ${r.status}`);
-    const j = await r.json(); paths = j.paths || ['/']; var lightPaths = j.light || [], lightKinds = j.kinds || {}; var visual = j.visual || null;
+    const j = await r.json(); paths = j.paths || ['/']; var lightPaths = j.light || [], lightKinds = j.kinds || {}; var visual = j.visual || null; var custom = j.custom || [];
   } else { const d = await discover(site, cap); paths = d.paths; fromSitemap = d.fromSitemap; crawl = true; }
   const inv = await inventory(site, paths, { lightPaths: typeof lightPaths === 'undefined' ? [] : lightPaths, lightKinds: typeof lightKinds === 'undefined' ? {} : lightKinds, checkImages: which === 'target', cap, crawl, perTemplate: which === 'source' ? Number(process.env.MIG_PER_TEMPLATE) || 300 : Infinity, budgetMs: (Number(process.env.MIG_BUDGET_MIN) || 13) * 60000, log: (m) => console.log(m) });
   inv.fromSitemap = fromSitemap;
   if (which === 'target') inv.suggest = await suggestFor(site, inv.entries);
+  // the old site's custom code, looked for on the new one (custom-code.mjs): the hashes of the scripts found
+  if (which === 'target' && typeof custom !== 'undefined' && custom.length) {
+    try { inv.customFound = await foundOnTarget(site, inv.entries.filter((e) => e.status === 200).map((e) => e.path), custom, (u) => get(u, '*/*')); console.log(`custom code: ${inv.customFound.length} of ${custom.length} scripts found on the new site`); }
+    catch (e) { console.log(`custom code: not checked (${e.message})`); }
+  }
   // A few pages of both sites captured in Chrome and compared as pictures (visual.mjs); a failure there never loses
   // the inventory.
   if (which === 'target' && typeof visual !== 'undefined' && visual?.pages?.length) {
@@ -648,7 +664,7 @@ async function main() {
   // and under 9 MB of JSON: Calque saves it in one database statement, which has 3 seconds (Guideflow: 29.7 MB failed)
   for (let keep = 4000; (gz.length > 4.2e6 || raw.length > 9e6) && keep >= 250; keep = Math.floor(keep / 2)) {
     let cut = 0;
-    for (const e of inv.entries.slice(keep)) if (e.page) for (const k of ['anim', 'svc', 'icons', 'asample', 'ahosts', 'hh', 'feeds']) if (e.page[k]) { delete e.page[k]; cut++; }
+    for (const e of inv.entries.slice(keep)) if (e.page) for (const k of ['anim', 'svc', 'icons', 'asample', 'ahosts', 'hh', 'feeds', 'custom']) if (e.page[k]) { delete e.page[k]; cut++; }
     inv.trimmed = { keep, cut: (inv.trimmed?.cut || 0) + cut };
     raw = JSON.stringify({ which, inventory: inv }); gz = gzipSync(raw);
   }

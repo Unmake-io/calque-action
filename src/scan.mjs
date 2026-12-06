@@ -129,13 +129,14 @@ if (!routes.length) {
 // route of the code matches are added as routes found on the site (`notInCode`), grouped like inferred ones, so a routing
 // convention Calque does not read (route handlers, rewrites, middleware, a CMS) never hides a page.
 let NOTINCODE = [];
+const HOMELINKS = new Set();
 if (routes.length) {
   const host = new URL(origin).host, cand = new Set(['/']);
   for (const u of sitemap) { try { if (new URL(u).host === host) cand.add(norm(u)); } catch {} }
   try {
     const html = (await served('/')).html || '';
     for (const m of html.matchAll(/<a\b[^>]*\bhref\s*=\s*["']([^"'#?]+)["']/gi)) {
-      try { const u = new URL(m[1], origin); if (u.host === host && !/\.(pdf|png|jpe?g|webp|gif|svg|zip|xml|txt|json|ico|css|js)$/i.test(u.pathname)) cand.add(norm(u.href)); } catch {}
+      try { const u = new URL(m[1], origin); if (u.host === host && !/\.(pdf|png|jpe?g|webp|gif|svg|zip|xml|txt|json|ico|css|js)$/i.test(u.pathname)) { cand.add(norm(u.href)); HOMELINKS.add(norm(u.href)); } } catch {}
     }
   } catch {}
   const missing = [...cand].filter((p) => !matchRoute(routes, p)).slice(0, 200);
@@ -161,7 +162,10 @@ for (const r of byRoute.values()) {
   if (process.env.CALQUE_PRODUCT_ONLY) break; // Scan now: product pages only, found after the sign-in below
   if (ONLY && !ONLY.has(r.route)) continue;
   if (!r.dynamic) queue.push({ route: r.route, path: r.route, inSitemap: r.sitemapUrls.includes(r.route) });
-  else r.sitemapUrls.slice(0, SAMPLES_PER_DYNAMIC).forEach((p, k) => queue.push({ route: r.route, path: p, inSitemap: true, sameTemplate: k > 0 }));
+  else if (r.sitemapUrls.length) r.sitemapUrls.slice(0, SAMPLES_PER_DYNAMIC).forEach((p, k) => queue.push({ route: r.route, path: p, inSitemap: true, sameTemplate: k > 0 }));
+  // a dynamic route the sitemap gives no URL for (a sitemap pointing at another domain, or none): the home page's links
+  // that match it (6 Dec 2026, persona test 2: the starter's blog never showed in Pages)
+  else [...HOMELINKS].filter((p) => matchRoute([r], p)).slice(0, SAMPLES_PER_DYNAMIC).forEach((p, k) => queue.push({ route: r.route, path: p, inSitemap: false, sameTemplate: k > 0 }));
 }
 if (MAX_PAGES && queue.length > MAX_PAGES) { queue.sort((a, b) => (a.path === '/' ? -1 : b.path === '/' ? 1 : a.path.split('/').length - b.path.split('/').length)); queue.length = MAX_PAGES; }
 
