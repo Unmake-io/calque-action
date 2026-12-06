@@ -436,6 +436,9 @@ export function extract(html, url = 'https://x.invalid/', ix = null) {
     robots: (meta(head, 'name', 'robots') || '').toLowerCase().slice(0, 80) || null,
     h1: h1 ? clean(h1, 200) : null,
     og: meta(head, 'property', 'og:image') || meta(head, 'name', 'og:image') || null,
+    // the rest of the share preview (7 Dec 2026, Guideflow's rebuild dropped it all): compared by the migration check
+    card: (meta(head, 'name', 'twitter:card') || meta(head, 'property', 'twitter:card') || '').slice(0, 40) || null,
+    ogt: !!(meta(head, 'property', 'og:title') || meta(head, 'name', 'og:title')),
     // the site's icons (4 Dec 2026, Mailpool: the rebuilt site had no favicon and nothing said so)
     icons: iconsOf(head, url),
     lang: attr((/<html\b[^>]*>/i.exec(html) || [''])[0], 'lang'),

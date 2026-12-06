@@ -113,7 +113,11 @@ export function outline(maxSections) {
     });
   });
   const title = document.title, desc = document.querySelector('meta[name="description"]')?.content || '';
-  return { title: n(title), desc: n(desc), height: document.documentElement.scrollHeight, sections: out };
+  // its share preview (7 Dec 2026, Guideflow: the rebuild kept title and description only, so links pasted in Slack
+  // showed no picture): the image as an absolute address, and the Twitter card
+  const og = document.querySelector('meta[property="og:image"], meta[name="og:image"]')?.content || '';
+  const card = document.querySelector('meta[name="twitter:card"], meta[property="twitter:card"]')?.content || '';
+  return { title: n(title), desc: n(desc), og: og ? new URL(og, location.href).href : undefined, card: card || undefined, height: document.documentElement.scrollHeight, sections: out };
 }
 
 // In the page: what the site uses, measured: colours by how much surface or text they cover, type per tag, radii,
