@@ -1,8 +1,8 @@
 name: Calque scan
 description: Inventory every page of a deployed site (Next.js, Astro, SvelteKit, Nuxt or any site with a sitemap), audit SEO, indexing, share previews, accessibility, performance and UI consistency, write DESIGN.md, and review preview deployments against production. Read-only on your code.
 branding:
-  icon: layout
-  color: blue
+  icon: hexagon
+  color: gray-dark
 inputs:
   site-url:
     description: Deployed site to scan (for example the production domain, or the Vercel preview URL).

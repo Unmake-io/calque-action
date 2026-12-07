@@ -1,3 +1,5 @@
+<p><img src="https://getcalque.com/brand/calque-logo.svg" alt="Calque" height="32"></p>
+
 # Calque Action
 
 Scans a deployed site after each deployment (Vercel, Netlify, Cloudflare Pages…): every page from the repo's routes (Next.js, Astro, SvelteKit, Nuxt) or the sitemap, an HTML
