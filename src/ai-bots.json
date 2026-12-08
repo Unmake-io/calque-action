@@ -1,0 +1,24 @@
+{
+  "_": "The AI crawlers and agents Calque knows (8 Dec 2026). One list for the scanner's robots.txt and firewall checks, the agent readiness score and the AI visits: edit it here, then run node scripts/sync-ai-bots.mjs (it copies it to action/src/ai-bots.json; a test fails when they differ). type: training (collects pages to train models), search (indexes pages an assistant cites in its answers), user (fetches a page because a person asked an assistant). key: the robots.txt user-agent token. domain: for the operator's logo. ips: the operator's published address list, when there is one.",
+  "bots": [
+    { "key": "GPTBot", "name": "GPTBot", "operator": "OpenAI", "type": "training", "domain": "openai.com", "ips": "https://openai.com/gptbot.json" },
+    { "key": "OAI-SearchBot", "name": "OAI-SearchBot", "operator": "OpenAI", "type": "search", "domain": "openai.com", "ips": "https://openai.com/searchbot.json" },
+    { "key": "ChatGPT-User", "name": "ChatGPT-User", "operator": "OpenAI", "type": "user", "domain": "openai.com", "ips": "https://openai.com/chatgpt-user.json" },
+    { "key": "ClaudeBot", "name": "ClaudeBot", "operator": "Anthropic", "type": "training", "domain": "anthropic.com" },
+    { "key": "Claude-SearchBot", "name": "Claude-SearchBot", "operator": "Anthropic", "type": "search", "domain": "anthropic.com" },
+    { "key": "Claude-User", "name": "Claude-User", "operator": "Anthropic", "type": "user", "domain": "anthropic.com" },
+    { "key": "PerplexityBot", "name": "PerplexityBot", "operator": "Perplexity", "type": "search", "domain": "perplexity.ai", "ips": "https://www.perplexity.ai/perplexitybot.json" },
+    { "key": "Perplexity-User", "name": "Perplexity-User", "operator": "Perplexity", "type": "user", "domain": "perplexity.ai", "ips": "https://www.perplexity.ai/perplexity-user.json" },
+    { "key": "Google-Extended", "name": "Google-Extended", "operator": "Google", "type": "training", "domain": "google.com", "token": true },
+    { "key": "Applebot-Extended", "name": "Applebot-Extended", "operator": "Apple", "type": "training", "domain": "apple.com", "token": true },
+    { "key": "Meta-ExternalAgent", "name": "Meta-ExternalAgent", "operator": "Meta", "type": "training", "domain": "meta.com" },
+    { "key": "Meta-ExternalFetcher", "name": "Meta-ExternalFetcher", "operator": "Meta", "type": "user", "domain": "meta.com" },
+    { "key": "Bytespider", "name": "Bytespider", "operator": "ByteDance", "type": "training", "domain": "bytedance.com" },
+    { "key": "CCBot", "name": "CCBot", "operator": "Common Crawl", "type": "training", "domain": "commoncrawl.org" },
+    { "key": "Amazonbot", "name": "Amazonbot", "operator": "Amazon", "type": "search", "domain": "amazon.com" },
+    { "key": "MistralAI-User", "name": "MistralAI-User", "operator": "Mistral", "type": "user", "domain": "mistral.ai" },
+    { "key": "DuckAssistBot", "name": "DuckAssistBot", "operator": "DuckDuckGo", "type": "search", "domain": "duckduckgo.com" },
+    { "key": "cohere-ai", "name": "cohere-ai", "operator": "Cohere", "type": "training", "domain": "cohere.com" }
+  ],
+  "main": ["GPTBot", "OAI-SearchBot", "ChatGPT-User", "ClaudeBot", "Claude-SearchBot", "Claude-User", "PerplexityBot", "Perplexity-User", "Google-Extended"]
+}

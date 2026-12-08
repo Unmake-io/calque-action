@@ -2,6 +2,7 @@
 // usage: node scan.mjs <repoDir> <siteOrigin> <outDir>
 // env: PAGEWISE_ONLY (comma-separated routes to rescan), PAGEWISE_SAMPLES, PAGEWISE_CONCURRENCY, PAGEWISE_CHROME, VERCEL_BYPASS_SECRET
 import { readHead, readNotFound, readRobots } from './site-settings.mjs';
+import { robotsAi, contentSignal, llmsLinks, BOT_UA, refused, markdownAnswer } from './agent-ready.mjs';
 import { scriptsOf } from './scripts.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1030,7 +1031,7 @@ phase('signedIn');
 // Agents that do not run JavaScript see the raw HTML: compare its text with what the browser rendered.
 const textOf = (html) => (html.match(/<body[\s\S]*<\/body>/i)?.[0] || html).replace(/<(script|style|noscript|template)[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&[a-z#0-9]+;/gi, ' ').replace(/\s+/g, ' ').trim().length;
 let ri = 0;
-await Promise.all(Array.from({ length: 8 }, async () => { while (ri < results.length) { const r = results[ri++]; if (!r.agents || r.signedIn) continue; try { const raw = await (await fetch(origin + r.path, fetchOpts)).text(); r.agents.rawText = textOf(raw); r.rawHtml = raw.slice(0, 2e6); } catch {} } }));
+await Promise.all(Array.from({ length: 8 }, async () => { while (ri < results.length) { const r = results[ri++]; if (!r.agents || r.signedIn) continue; try { const raw = await (await fetch(origin + r.path, fetchOpts)).text(); r.agents.rawText = textOf(raw); r.agents.rawBytes = Buffer.byteLength(raw); r.rawHtml = raw.slice(0, 2e6); } catch {} } }));
 const site = { robots, llmsTxt: false, aiBlocked: [] };
 { // Site settings (3 Dec 2026): favicon, default share image, tools in the head, not-found page, robots.txt, sitemap
   const settings = { robots: readRobots(robots), sitemap: { urls: sitemap.size, files: (smList.length ? smList : [origin + '/sitemap.xml']).slice(0, 10), declared: smList.length > 0 } };
@@ -1040,13 +1041,34 @@ const site = { robots, llmsTxt: false, aiBlocked: [] };
   else { try { const f = await fetch(origin + '/favicon.ico', { ...fetchOpts, method: 'HEAD' }); if (f.ok) { settings.favicon = origin + '/favicon.ico'; settings.faviconOk = true; } } catch {} }
   site.settings = settings;
 }
-try { const l = await fetch(origin + '/llms.txt', fetchOpts); site.llmsTxt = l.ok && !/<html/i.test((await l.text()).slice(0, 200)); } catch {}
-{ // AI crawlers fully disallowed in robots.txt
-  const groups = robots.split(/\n(?=user-agent)/i);
-  for (const bot of ['GPTBot', 'ClaudeBot', 'Claude-User', 'PerplexityBot', 'Google-Extended', 'OAI-SearchBot', 'CCBot']) {
-    const g = groups.find((x) => new RegExp('user-agent:\\s*' + bot + '\\b', 'i').test(x)) || '';
-    if (/disallow:\s*\/\s*($|\n)/i.test(g)) site.aiBlocked.push(bot);
+// Agent readiness (8 Dec 2026, agent-ready.mjs): robots.txt read per AI crawler, Content Signals, the llms.txt and its
+// links, the home page asked as an AI crawler (a firewall that refuses it), as Markdown, and its Link header.
+let llmsBody = '';
+try { const l = await fetch(origin + '/llms.txt', fetchOpts); llmsBody = l.ok ? await l.text() : ''; site.llmsTxt = l.ok && !/<html/i.test(llmsBody.slice(0, 200)); } catch {}
+{
+  const ai = robotsAi(robots);
+  site.ai = { bots: ai.bots, starBlocksAll: ai.starBlocksAll, contentSignal: contentSignal(robots) };
+  // kept for older readers: the bots blocked in their own group
+  site.aiBlocked = ai.bots.filter((b) => b.status === 'blocked' && b.via === 'own').map((b) => b.key);
+  if (site.llmsTxt) {
+    const links = llmsLinks(llmsBody, origin), broken = [];
+    await Promise.all(Array.from({ length: 6 }, async () => { while (links.length) { const pth = links.shift(); try { const r = await fetch(origin + pth, { ...fetchOpts, redirect: 'follow' }); r.body?.cancel().catch(() => {}); if (r.status >= 400) broken.push([pth, r.status]); } catch { broken.push([pth, 0]); } } }));
+    site.ai.llmsBroken = broken;
   }
+  try {
+    const home = await fetch(origin + '/', fetchOpts), homeBody = await home.text();
+    site.ai.linkHeader = home.headers.get('link') || null;
+    site.ai.mdLink = /<link[^>]+type=["']text\/markdown["']/i.test(homeBody.split(/<\/head>/i)[0]);
+    if (!REVIEW && !refused(home.status, home.headers, homeBody)) {
+      const out = [];
+      for (const [bot, ua] of Object.entries(BOT_UA)) {
+        try { const r = await fetch(origin + '/', { ...fetchOpts, headers: { ...(fetchOpts.headers || {}), 'user-agent': ua } }); const b = await r.text(); if (refused(r.status, r.headers, b)) out.push([bot, r.status]); } catch { out.push([bot, 0]); }
+      }
+      site.ai.refused = out;
+    }
+    const md = await fetch(origin + '/', { ...fetchOpts, headers: { ...(fetchOpts.headers || {}), accept: 'text/markdown, text/plain;q=0.9, text/html;q=0.1' } });
+    site.ai.mdNegotiation = markdownAnswer(md.headers.get('content-type'), (await md.text()).slice(0, 4000));
+  } catch {}
 }
 
 
