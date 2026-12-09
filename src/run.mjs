@@ -34,13 +34,17 @@ function detectKind() {
   // Vercel and Cloudflare say "Production", Netlify "Production: <site>"; previews are anything else.
   if (evName === 'deployment_status') return /^production\b/i.test(event.deployment?.environment || '') || event.deployment?.production_environment === true ? 'production' : 'review';
   if (evName === 'status') return (event.branches || []).some((b) => b.name === event.repository?.default_branch) ? 'production' : 'review';
+  // Cloudflare Workers Builds (9 Dec 2026): a check run per build, on the branch that was built
+  if (evName === 'check_run') return event.check_run?.check_suite?.head_branch === event.repository?.default_branch ? 'production' : 'review';
   if (evName === 'pull_request') return 'review';
   // Run by hand (or by "Scan now" in Calque) on another branch than the default one: a review of that branch's preview.
   if (evName === 'workflow_dispatch' && process.env.GITHUB_REF_NAME && event.repository?.default_branch && process.env.GITHUB_REF_NAME !== event.repository.default_branch) return 'review';
   return 'production';
 }
 const kind = detectKind();
-let branch = event.branches?.[0]?.name || event.deployment?.ref || event.pull_request?.head?.ref || process.env.GITHUB_HEAD_REF || (evName === 'workflow_dispatch' ? process.env.GITHUB_REF_NAME || '' : '');
+// the commit that was deployed (for status and check_run events GITHUB_SHA is the default branch's last commit)
+const SHA = event.deployment?.sha || event.check_run?.head_sha || event.sha || event.pull_request?.head?.sha || process.env.GITHUB_SHA;
+let branch = event.branches?.[0]?.name || event.check_run?.check_suite?.head_branch || event.deployment?.ref || event.pull_request?.head?.ref || process.env.GITHUB_HEAD_REF || (evName === 'workflow_dispatch' ? process.env.GITHUB_REF_NAME || '' : '');
 // Vercel (and other hosts) report deployments with the commit SHA as ref, not the branch: ask GitHub which branch has
 // that commit at its head, so reviews, the Staging view and check_fix can find the branch by name.
 if (/^[0-9a-f]{40}$/i.test(branch) && process.env.GITHUB_TOKEN && process.env.GITHUB_REPOSITORY) {
@@ -54,6 +58,13 @@ const slug = (b) => b.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g
 function previewUrl() {
   const fromEvent = event.deployment_status?.environment_url || event.deployment_status?.target_url;
   if (evName === 'deployment_status' && fromEvent && !/vercel\.com\//.test(fromEvent)) return fromEvent;
+  // a Workers Builds check run may name the preview in its summary: the branch's stable one first
+  if (evName === 'check_run') {
+    const found = String(event.check_run?.output?.summary || '') + ' ' + String(event.check_run?.output?.text || '');
+    const urls = [...new Set(found.match(/https:\/\/[a-z0-9.-]+\.workers\.dev/gi) || [])];
+    const own = urls.find((u) => branch && u.includes(slug(branch) + '-'));
+    if (own || urls[0]) return own || urls[0];
+  }
   const t = process.env.PAGEWISE_PREVIEW_URL || '';
   return t.includes('{branch}') ? (branch ? t.replace('{branch}', slug(branch)) : '') : t;
 }
@@ -61,7 +72,7 @@ function previewUrl() {
 let ctx = null;
 if (kind === 'review' && process.env.PAGEWISE_API_URL && process.env.PAGEWISE_TOKEN) {
   try {
-    const sha = event.deployment?.sha || event.sha || event.pull_request?.head?.sha || process.env.GITHUB_SHA;
+    const sha = SHA;
     const r = await fetch(process.env.PAGEWISE_API_URL.replace(/\/$/, '') + '/api/review-context?sha=' + encodeURIComponent(sha || ''), { headers: { authorization: 'Bearer ' + process.env.PAGEWISE_TOKEN } });
     if (r.ok) ctx = await r.json();
   } catch {}
@@ -225,7 +236,7 @@ runPhases.analyze = Date.now() - runAt; runAt = Date.now();
 const data = JSON.parse(fs.readFileSync(path.join(out, 'data.json'), 'utf8'));
 try { const sp = JSON.parse(fs.readFileSync(path.join(out, 'raw.json'), 'utf8')).phases; data.stats.timing = { ...runPhases, ...(sp ? { phases: sp } : {}) }; } catch { data.stats.timing = { ...runPhases }; }
 if (moved) data.moved = moved;
-const meta = { repository: process.env.GITHUB_REPOSITORY, sha: process.env.GITHUB_SHA, environment: process.env.PAGEWISE_ENVIRONMENT || null, site, partial: !!only, routes: only ? [...only] : null };
+const meta = { repository: process.env.GITHUB_REPOSITORY, sha: SHA, environment: process.env.PAGEWISE_ENVIRONMENT || null, site, partial: !!only, routes: only ? [...only] : null };
 fs.writeFileSync(path.join(out, 'meta.json'), JSON.stringify(meta, null, 1));
 const summary = `### Calque\n\n${data.stats.scanned} pages scanned on ${site}${only ? ` (incremental: ${[...only].join(', ')})` : ''}\n\n${data.issues.length} issues: ${Object.entries(data.issues.reduce((m, i) => ((m[i.kind] = (m[i.kind] || 0) + 1), m), {})).map(([k, v]) => `${v} ${k}`).join(' · ')}\n`;
 if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
@@ -249,7 +260,7 @@ async function reportEdits() {
     if (!c) { byId.set(h.id, h); continue; }
     c.items = c.items.map((x, k) => ({ ...x, found: Math.max(x.found || 0, h.items[k]?.found || 0), props: { ...x.props, ...(h.items[k]?.props || {}) } }));
   }
-  const checks = [...byId.values()].map((c) => ({ id: c.id, items: c.items, verdict: verdictOf(c.items), branch, sha: process.env.GITHUB_SHA || null, site, environment: process.env.PAGEWISE_ENVIRONMENT || null, env: envOf.get(c.id) })).filter((c) => c.verdict !== 'none');
+  const checks = [...byId.values()].map((c) => ({ id: c.id, items: c.items, verdict: verdictOf(c.items), branch, sha: SHA || null, site, environment: process.env.PAGEWISE_ENVIRONMENT || null, env: envOf.get(c.id) })).filter((c) => c.verdict !== 'none');
   if (!checks.length) return;
   const line = checks.map((c) => `${c.verdict === 'done' ? 'done' : c.verdict === 'partial' ? 'partly done' : 'not done yet'}`).join(', ');
   console.log(`Calque: visual edits: ${line}`);
