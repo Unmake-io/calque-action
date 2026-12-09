@@ -66,7 +66,14 @@ function previewUrl() {
     if (own || urls[0]) return own || urls[0];
   }
   const t = process.env.PAGEWISE_PREVIEW_URL || '';
-  return t.includes('{branch}') ? (branch ? t.replace('{branch}', slug(branch)) : '') : t;
+  // Cloudflare names the preview itself (a branch with a slash gets a suffix: calque/edits → calque-edits-haha), and the
+  // check run's details link says which: …/previews/<name>/builds/…
+  const named = evName === 'check_run' ? /\/previews\/([a-z0-9-]+)\/builds\//i.exec(String(event.check_run?.details_url || ''))?.[1]?.toLowerCase() : '';
+  if (t) return t.includes('{branch}') ? (named || branch ? t.replace('{branch}', named || slug(branch)) : '') : t;
+  // Cloudflare Workers on workers.dev (9 Dec 2026, tested): a branch's preview is <branch>-<worker>.<subdomain>.workers.dev
+  const wd = /^https:\/\/([a-z0-9-]+\.[a-z0-9-]+\.workers\.dev)$/i.exec(prodSite);
+  if (evName === 'check_run' && wd && (named || branch)) return `https://${named || slug(branch)}-${wd[1]}`;
+  return '';
 }
 // With Vercel connected in Calque, the preview's URL and its protection bypass come from there: nothing to set up.
 let ctx = null;
