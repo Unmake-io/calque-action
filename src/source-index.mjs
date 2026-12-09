@@ -42,7 +42,9 @@ const looksLikeText = (t) => {
 export function buildSourceIndex(repo, root = '', seen = new Set()) {
   const base = path.join(repo, root || '.');
   const texts = new Map(), classes = new Map(), ids = new Map(), tr = new Map(), comps = {};
-  const add = (m, k, loc, cap) => { if (!k) return; const v = m.get(k); if (v) { if (v.length < 3 && !v.includes(loc)) v.push(loc); v.n = (v.n || 1) + 1; } else if (m.size < (m === texts ? cap * 8 : cap)) m.set(k, [loc]); };
+  // the same place read by two passes (a text alone on its line in a .astro file, 9 Dec 2026) counts once: it made a
+  // single text look repeated, and Calque left its edit to the agent
+  const add = (m, k, loc, cap) => { if (!k) return; const v = m.get(k); if (v) { if (v.includes(loc) || v.at?.(-1) === loc) return; if (v.length < 3) v.push(loc); v.n = (v.n || 1) + 1; } else if (m.size < (m === texts ? cap * 8 : cap)) m.set(k, [loc]); };
   // what a visitor reads first: pages, components and content, then the rest; API routes and the docs at the root
   // (README, CLAUDE.md…) are not shown on the site. On a big repository the caps used to fill up with whatever came
   // first (Privacyboard, 30 Nov 2026: 6,000 texts reached before its home page copy).
